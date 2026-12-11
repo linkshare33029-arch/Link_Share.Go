@@ -455,13 +455,13 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 		}
 		if sendErr == nil {
 			_, sendErr = a.Bot.SendMessage(ctx, SendMessageParams{
-				ChatID:         msg.Chat.ID,
-				Text:           caption,
-				ParseMode:      parseMode,
-				Entities:       entities,
-				ReplyMarkup:    markup,
+				ChatID:             msg.Chat.ID,
+				Text:               caption,
+				ParseMode:          parseMode,
+				Entities:           entities,
+				ReplyMarkup:        markup,
 				LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
-				ProtectContent: protectContent,
+				ProtectContent:     protectContent,
 			})
 		}
 	} else if mediaID != "" && mediaType == "photo" {
@@ -486,13 +486,13 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 		})
 	} else {
 		_, sendErr = a.Bot.SendMessage(ctx, SendMessageParams{
-			ChatID:         msg.Chat.ID,
-			Text:           caption,
-			ParseMode:      parseMode,
-			Entities:       entities,
-			ReplyMarkup:    markup,
+			ChatID:             msg.Chat.ID,
+			Text:               caption,
+			ParseMode:          parseMode,
+			Entities:           entities,
+			ReplyMarkup:        markup,
 			LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
-			ProtectContent: protectContent,
+			ProtectContent:     protectContent,
 		})
 	}
 
