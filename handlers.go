@@ -846,10 +846,11 @@ func (a *App) editPanel(ctx context.Context, msg *Message, body string, markup *
 		return
 	}
 	err := a.Bot.EditMessageText(ctx, EditMessageTextParams{
-		ChatID:      msg.Chat.ID,
-		MessageID:   msg.MessageID,
-		Text:        body,
-		ReplyMarkup: markup,
+		ChatID:             msg.Chat.ID,
+		MessageID:          msg.MessageID,
+		Text:               body,
+		ReplyMarkup:        markup,
+		LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
 	})
 	if err != nil && !isMessageNotModified(err) {
 		log.Printf("Panel edit failed: %v", err)
@@ -1163,9 +1164,10 @@ func (a *App) handleAllSettingsCommand(ctx context.Context, msg *Message) {
 	}
 
 	sent, err := a.Bot.SendMessage(ctx, SendMessageParams{
-		ChatID:      chatID,
-		Text:        allSettingsBody(a.Bot.Me),
-		ReplyMarkup: allSettingsKeyboard(false),
+		ChatID:             chatID,
+		Text:               allSettingsBody(a.Bot.Me),
+		ReplyMarkup:        allSettingsKeyboard(false),
+		LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
 	})
 	if err != nil {
 		return
