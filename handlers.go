@@ -460,6 +460,7 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 				ParseMode:      parseMode,
 				Entities:       entities,
 				ReplyMarkup:    markup,
+				LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
 				ProtectContent: protectContent,
 			})
 		}
@@ -490,6 +491,7 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 			ParseMode:      parseMode,
 			Entities:       entities,
 			ReplyMarkup:    markup,
+			LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
 			ProtectContent: protectContent,
 		})
 	}
