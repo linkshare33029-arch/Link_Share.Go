@@ -1,0 +1,272 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+func loadOwnerIDs() (map[int64]bool, error) {
+	type envPair struct {
+		name  string
+		value string
+	}
+	var values []envPair
+	for _, name := range []string{"OWNER_ID", "OWNER_IDS"} {
+		if v := strings.TrimSpace(os.Getenv(name)); v != "" {
+			values = append(values, envPair{name, v})
+		}
+	}
+	for _, env := range os.Environ() {
+		parts := strings.SplitN(env, "=", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		name, val := parts[0], strings.TrimSpace(parts[1])
+		if strings.HasPrefix(name, "OWNER_ID_") && val != "" {
+			suffix := strings.TrimPrefix(name, "OWNER_ID_")
+			if suffix != "" {
+				allDigits := true
+				for _, r := range suffix {
+					if r < '0' || r > '9' {
+						allDigits = false
+						break
+					}
+				}
+				if allDigits {
+					values = append(values, envPair{name, val})
+				}
+			}
+		}
+	}
+
+	owners := make(map[int64]bool)
+	for _, pair := range values {
+		for _, item := range strings.Split(pair.value, ",") {
+			item = strings.TrimSpace(item)
+			if item == "" {
+				continue
+			}
+			uid, err := strconv.ParseInt(item, 10, 64)
+			if err != nil {
+				return nil, fmt.Errorf("%s must contain only comma-separated Telegram user IDs", pair.name)
+			}
+			if uid <= 0 {
+				return nil, fmt.Errorf("%s contains an invalid Telegram user ID: %s", pair.name, item)
+			}
+			owners[uid] = true
+		}
+	}
+	if len(owners) == 0 {
+		return nil, fmt.Errorf("Set at least one owner using OWNER_ID, OWNER_IDS, or OWNER_ID_2 (and so on).")
+	}
+	return owners, nil
+}
+
+func randomSecretToken() string {
+	b := make([]byte, 32)
+	_, _ = rand.Read(b)
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+func main() {
+	log.SetFlags(log.LstdFlags | log.Lshortfile)
+
+	botToken := strings.TrimSpace(os.Getenv("BOT_TOKEN"))
+	if botToken == "" {
+		log.Fatal("BOT_TOKEN must be set in Render environment variables.")
+	}
+	ownerIDs, err := loadOwnerIDs()
+	if err != nil {
+		log.Fatal(err)
+	}
+	mongoURI := strings.TrimSpace(os.Getenv("URI"))
+	if mongoURI == "" {
+		log.Fatal("URI must be set in Render environment variables.")
+	}
+	dbName := strings.TrimSpace(os.Getenv("DB_NAME"))
+	if dbName == "" {
+		dbName = "link_share"
+	}
+
+	rootCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	bot := NewBot(botToken)
+	startupCtx, cancelStartup := context.WithTimeout(rootCtx, 30*time.Second)
+	me, err := bot.GetMe(startupCtx)
+	if err != nil {
+		cancelStartup()
+		log.Fatalf("getMe failed: %v", err)
+	}
+	bot.Me = me
+
+	// Set default administrator rights identical to Python bot.
+	inviteRights := ChatAdministratorRights{
+		CanInviteUsers: true,
+	}
+	_ = bot.SetMyDefaultAdministratorRights(startupCtx, inviteRights, false)
+	_ = bot.SetMyDefaultAdministratorRights(startupCtx, inviteRights, true)
+
+	// Register public and owner command menus.
+	_ = bot.SetMyCommands(startupCtx, []BotCommand{
+		{Command: "start", Description: "Start the Adventure ✨"},
+	}, nil)
+
+	ownerCommands := []BotCommand{
+		{Command: "start", Description: "Start the Adventure ✨"},
+		{Command: "setttings", Description: "Open all bot settings"},
+		{Command: "set", Description: "Configure Links Post"},
+		{Command: "setstart", Description: "Configure Start Post & About"},
+		{Command: "broadcast", Description: "Broadcast a message to all users"},
+		{Command: "pbroadcast", Description: "Broadcast and pin a message for all users"},
+		{Command: "commands", Description: "Show Owner Commands"},
+	}
+	for ownerID := range ownerIDs {
+		_ = bot.SetMyCommands(startupCtx, ownerCommands, BotCommandScopeChat{
+			Type:   "chat",
+			ChatID: ownerID,
+		})
+	}
+	log.Printf("Bot command menus registered: public=/start; owner chats=%d", len(ownerIDs))
+
+	store, err := NewStore(startupCtx, mongoURI, dbName)
+	if err != nil {
+		cancelStartup()
+		log.Fatalf("MongoDB init failed: %v", err)
+	}
+	defer func() {
+		dCtx, dCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer dCancel()
+		_ = store.Client.Disconnect(dCtx)
+	}()
+
+	app := NewApp(rootCtx, bot, store, ownerIDs)
+	if err := app.restorePendingExpiries(startupCtx); err != nil {
+		log.Printf("Warning restoring pending expiries: %v", err)
+	}
+	cancelStartup()
+
+	allowedUpdates := []string{"message", "channel_post", "callback_query", "chat_member", "chat_join_request"}
+	publicURL := strings.TrimRight(strings.TrimSpace(os.Getenv("RENDER_EXTERNAL_URL")), "/")
+	webhookSecret := strings.TrimSpace(os.Getenv("WEBHOOK_SECRET"))
+	if webhookSecret == "" {
+		webhookSecret = randomSecretToken()
+	}
+	port := strings.TrimSpace(os.Getenv("PORT"))
+	if port == "" {
+		port = "10000"
+	}
+
+	mux := http.NewServeMux()
+	healthHandler := func(w http.ResponseWriter, r *http.Request) {
+		pCtx, pCancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer pCancel()
+		w.Header().Set("Content-Type", "application/json")
+		if err := store.Client.Ping(pCtx, nil); err != nil {
+			log.Printf("Health check database ping failed: %v", err)
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"status":"degraded","service":"Link-Share"}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status":"ok","service":"Link-Share","database":"connected"}`))
+	}
+	mux.HandleFunc("/", healthHandler)
+	mux.HandleFunc("/health", healthHandler)
+
+	if publicURL != "" {
+		webhookPath := fmt.Sprintf("/telegram/webhook/%d", me.ID)
+		mux.HandleFunc(webhookPath, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost {
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			if r.Header.Get("X-Telegram-Bot-Api-Secret-Token") != webhookSecret {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			var upd Update
+			if err := json.NewDecoder(r.Body).Decode(&upd); err != nil {
+				log.Printf("Failed to decode Telegram webhook update: %v", err)
+				http.Error(w, "bad request", http.StatusBadRequest)
+				return
+			}
+			// Acknowledge webhook immediately and process concurrently in a goroutine.
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("ok"))
+			go app.handleUpdate(upd)
+		})
+
+		srv := &http.Server{
+			Addr:              "0.0.0.0:" + port,
+			Handler:           mux,
+			ReadHeaderTimeout: 10 * time.Second,
+		}
+		go func() {
+			if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				log.Fatalf("HTTP server error: %v", err)
+			}
+		}()
+
+		whCtx, whCancel := context.WithTimeout(rootCtx, 15*time.Second)
+		webhookURL := publicURL + webhookPath
+		if err := bot.SetWebhook(whCtx, webhookURL, webhookSecret, allowedUpdates, false); err != nil {
+			whCancel()
+			log.Fatalf("setWebhook failed: %v", err)
+		}
+		whCancel()
+		log.Printf("Webhook active for @%s at %s", me.Username, webhookURL)
+
+		<-rootCtx.Done()
+		log.Println("Shutting down gracefully...")
+		shCtx, shCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer shCancel()
+		_ = srv.Shutdown(shCtx)
+	} else {
+		log.Println("RENDER_EXTERNAL_URL missing; using polling fallback.")
+		// Also expose health server in background for local/container probes.
+		srv := &http.Server{
+			Addr:              "0.0.0.0:" + port,
+			Handler:           mux,
+			ReadHeaderTimeout: 10 * time.Second,
+		}
+		go func() { _ = srv.ListenAndServe() }()
+
+		delCtx, delCancel := context.WithTimeout(rootCtx, 10*time.Second)
+		_ = bot.DeleteWebhook(delCtx, false)
+		delCancel()
+
+		var offset int64
+		for rootCtx.Err() == nil {
+			updates, err := bot.GetUpdates(rootCtx, offset, 50, allowedUpdates)
+			if err != nil {
+				if rootCtx.Err() != nil {
+					break
+				}
+				log.Printf("Polling error: %v", err)
+				time.Sleep(2 * time.Second)
+				continue
+			}
+			for _, upd := range updates {
+				if upd.UpdateID >= offset {
+					offset = upd.UpdateID + 1
+				}
+				go app.handleUpdate(upd)
+			}
+		}
+		shCtx, shCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer shCancel()
+		_ = srv.Shutdown(shCtx)
+	}
+}
