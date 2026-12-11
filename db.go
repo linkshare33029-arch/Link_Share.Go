@@ -228,15 +228,15 @@ type Store struct {
 	Users    *mongo.Collection
 
 	// High-performance in-memory caches
-	cacheMu          sync.RWMutex
-	chatsByCode      map[string]ChatDoc
-	chatsByChatID    map[int64]ChatDoc
-	chatsOrdered     []ChatDoc
-	postConfig       *PostConfig
-	startConfig      *StartConfig
-	seenUsers        sync.Map // int64 -> struct{}
-	userWriteMu      sync.Mutex
-	chatSyncTimes    sync.Map // int64 (chat_id) -> int64 (unix seconds)
+	cacheMu       sync.RWMutex
+	chatsByCode   map[string]ChatDoc
+	chatsByChatID map[int64]ChatDoc
+	chatsOrdered  []ChatDoc
+	postConfig    *PostConfig
+	startConfig   *StartConfig
+	seenUsers     sync.Map // int64 -> struct{}
+	userWriteMu   sync.Mutex
+	chatSyncTimes sync.Map // int64 (chat_id) -> int64 (unix seconds)
 }
 
 func NewStore(ctx context.Context, uri, dbName string) (*Store, error) {
@@ -257,13 +257,13 @@ func NewStore(ctx context.Context, uri, dbName string) (*Store, error) {
 	}
 	db := client.Database(dbName)
 	s := &Store{
-		Client:      client,
-		DB:          db,
-		Chats:       db.Collection("chats"),
-		Settings:    db.Collection("settings"),
-		Issued:      db.Collection("issued_links"),
-		UIState:     db.Collection("owner_ui"),
-		Users:       db.Collection("users"),
+		Client:        client,
+		DB:            db,
+		Chats:         db.Collection("chats"),
+		Settings:      db.Collection("settings"),
+		Issued:        db.Collection("issued_links"),
+		UIState:       db.Collection("owner_ui"),
+		Users:         db.Collection("users"),
 		chatsByCode:   make(map[string]ChatDoc),
 		chatsByChatID: make(map[int64]ChatDoc),
 	}
