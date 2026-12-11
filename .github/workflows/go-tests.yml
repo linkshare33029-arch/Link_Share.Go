@@ -29,6 +29,9 @@ jobs:
           go-version-file: go.mod
           cache: false
 
+      - name: Resolve and lock dependencies
+        run: go mod tidy
+
       - name: Format Go files
         run: gofmt -w .
 
@@ -37,8 +40,8 @@ jobs:
           if ! git diff --quiet; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add '*.go'
-            git commit -m "style: format Go source files"
+            git add '*.go' go.mod go.sum
+            git commit -m "chore: tidy modules and format Go sources"
             git push
           fi
 
