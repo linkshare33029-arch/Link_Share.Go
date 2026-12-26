@@ -257,6 +257,21 @@ func TestNewBotInitializesBothHTTPClients(t *testing.T) {
 	if bot.Client.Timeout != 30*time.Second || bot.PollClient.Timeout != 65*time.Second {
 		t.Fatalf("unexpected HTTP client timeouts: request=%s polling=%s", bot.Client.Timeout, bot.PollClient.Timeout)
 	}
+	if bot.Client.Transport != bot.PollClient.Transport {
+		t.Fatal("request and polling clients should reuse one bounded transport")
+	}
+	transport, ok := bot.Client.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("client transport type = %T, want *http.Transport", bot.Client.Transport)
+	}
+	if transport.MaxIdleConns != 200 || transport.MaxIdleConnsPerHost != 100 ||
+		transport.IdleConnTimeout != 90*time.Second {
+		t.Fatalf("unexpected idle connection limits: max=%d perHost=%d timeout=%s",
+			transport.MaxIdleConns, transport.MaxIdleConnsPerHost, transport.IdleConnTimeout)
+	}
+	if dialer := newTelegramDialer(); dialer.KeepAlive >= 0 {
+		t.Fatalf("TCP keepalive = %s, want disabled", dialer.KeepAlive)
+	}
 }
 
 func TestFloodWaitHandlerContext(t *testing.T) {
