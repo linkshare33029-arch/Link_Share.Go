@@ -18,6 +18,9 @@ func normalizeChatID(raw string) (int64, error) {
 	if !allChatIDDigits(value) {
 		return 0, fmt.Errorf("chat ID must contain digits")
 	}
+	if strings.TrimPrefix(value, "-") == "0" {
+		return 0, fmt.Errorf("chat ID cannot be zero")
+	}
 
 	normalized := value
 	switch {
