@@ -27,7 +27,7 @@ func TestNormalizeChatID(t *testing.T) {
 }
 
 func TestNormalizeChatIDRejectsInvalidValues(t *testing.T) {
-	for _, input := range []string{"", "-", "abc", "12 34", "9223372036854775808"} {
+	for _, input := range []string{"", "-", "0", "-0", "abc", "12 34", "9223372036854775808"} {
 		if _, err := normalizeChatID(input); err == nil {
 			t.Errorf("normalizeChatID(%q) unexpectedly succeeded", input)
 		}
