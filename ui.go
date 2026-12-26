@@ -355,11 +355,14 @@ func pickerPanelKeyboard(backCallback string) *InlineKeyboardMarkup {
 	}}
 }
 
-func detailKeyboard(code string) *InlineKeyboardMarkup {
+func detailKeyboard(code, backCallback string) *InlineKeyboardMarkup {
+	if strings.TrimSpace(backCallback) == "" {
+		backCallback = "home"
+	}
 	return &InlineKeyboardMarkup{
 		InlineKeyboard: [][]InlineKeyboardButton{
 			{{Text: smallCapsLabel("Replace Chat"), CallbackData: "replace:" + code}},
-			{{Text: "❮❮ " + smallCapsLabel("Back"), CallbackData: "home"}},
+			{{Text: "❮❮ " + smallCapsLabel("Back"), CallbackData: backCallback}},
 		},
 	}
 }
