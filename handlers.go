@@ -1867,7 +1867,35 @@ func (a *App) handlePickerBack(ctx context.Context, msg *Message) {
 }
 
 func (a *App) handleChatShared(ctx context.Context, msg *Message) {
-	if msg.From == nil || !a.isOwner(msg.From.ID) {
+	if msg == nil || msg.ChatShared == nil {
+		return
+	}
+	a.processChatSelection(ctx, msg, msg.ChatShared.ChatID, msg.ChatShared.Title, msg.ChatShared.Username, "")
+}
+
+func (a *App) handlePickerText(ctx context.Context, msg *Message) bool {
+	if msg == nil || msg.From == nil || !a.isOwner(msg.From.ID) {
+		return false
+	}
+	state := a.Store.FindUIState(ctx, fmt.Sprintf("picker:%d", msg.From.ID))
+	if state == nil {
+		return false
+	}
+	chatID, username, err := chatPickerTarget(msg)
+	if err != nil {
+		_ = a.Bot.DeleteMessage(ctx, msg.Chat.ID, msg.MessageID)
+		_, _ = a.Bot.SendMessage(ctx, SendMessageParams{
+			ChatID: state.PanelChatID,
+			Text:   "<i>Please send a forwarded chat, public Telegram chat link, @username, or chat ID.</i>",
+		})
+		return true
+	}
+	a.processChatSelection(ctx, msg, chatID, "", "", username)
+	return true
+}
+
+func (a *App) processChatSelection(ctx context.Context, msg *Message, chatID int64, sharedTitle, sharedUsername, lookupUsername string) {
+	if msg == nil || msg.From == nil || !a.isOwner(msg.From.ID) || msg.Chat == nil {
 		return
 	}
 	key := fmt.Sprintf("picker:%d", msg.From.ID)
@@ -1877,21 +1905,28 @@ func (a *App) handleChatShared(ctx context.Context, msg *Message) {
 	}
 	_ = a.Bot.DeleteMessage(ctx, msg.Chat.ID, msg.MessageID)
 
-	shared := msg.ChatShared
 	var chat *Chat
 	var member *ChatMember
 	var chatErr, memberErr error
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		chat, chatErr = a.Bot.GetChat(ctx, shared.ChatID)
-	}()
-	go func() {
-		defer wg.Done()
-		member, memberErr = a.Bot.GetChatMember(ctx, shared.ChatID, a.Bot.Me.ID)
-	}()
-	wg.Wait()
+	if lookupUsername != "" {
+		chat, chatErr = a.Bot.GetChat(ctx, lookupUsername)
+		if chatErr == nil {
+			chatID = chat.ID
+			member, memberErr = a.Bot.GetChatMember(ctx, chatID, a.Bot.Me.ID)
+		}
+	} else {
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			chat, chatErr = a.Bot.GetChat(ctx, chatID)
+		}()
+		go func() {
+			defer wg.Done()
+			member, memberErr = a.Bot.GetChatMember(ctx, chatID, a.Bot.Me.ID)
+		}()
+		wg.Wait()
+	}
 
 	if chatErr != nil || memberErr != nil {
 		err := chatErr
@@ -1902,7 +1937,11 @@ func (a *App) handleChatShared(ctx context.Context, msg *Message) {
 		a.restorePickerPanel(ctx, state, fmt.Sprintf("Could not add the chat: %s", html.EscapeString(truncateRunes(err.Error(), 300))), "")
 		return
 	}
-
+	if chat.Type != "channel" && chat.Type != "group" && chat.Type != "supergroup" {
+		a.Store.DeleteUIState(ctx, key)
+		a.restorePickerPanel(ctx, state, "Only channels, groups, and supergroups can be selected.", "")
+		return
+	}
 	if member.Status != "administrator" && member.Status != "creator" {
 		a.Store.DeleteUIState(ctx, key)
 		a.restorePickerPanel(ctx, state, "Please make the bot an administrator in the selected chat and grant it permission to invite users.", "")
@@ -1916,10 +1955,10 @@ func (a *App) handleChatShared(ctx context.Context, msg *Message) {
 
 	title := chat.Title
 	if title == "" {
-		title = shared.Title
+		title = sharedTitle
 	}
 	if title == "" {
-		title = strconv.FormatInt(shared.ChatID, 10)
+		title = strconv.FormatInt(chatID, 10)
 	}
 	var usernamePtr *string
 	if chat.Username != "" {
@@ -1937,11 +1976,11 @@ func (a *App) handleChatShared(ctx context.Context, msg *Message) {
 			return
 		}
 		var existing ChatDoc
-		if err := a.Store.Chats.FindOne(ctx, bson.M{"chat_id": shared.ChatID, "active": true}).Decode(&existing); err == nil && existing.ID != target.ID {
+		if err := a.Store.Chats.FindOne(ctx, bson.M{"chat_id": chatID, "active": true}).Decode(&existing); err == nil && existing.ID != target.ID {
 			a.Store.DeleteUIState(ctx, key)
 			exTitle := existing.Title
 			if exTitle == "" {
-				exTitle = strconv.FormatInt(shared.ChatID, 10)
+				exTitle = strconv.FormatInt(chatID, 10)
 			}
 			a.restorePickerPanel(ctx, state, fmt.Sprintf("This chat has already been added: %s", html.EscapeString(exTitle)), "")
 			return
@@ -1979,7 +2018,7 @@ func (a *App) handleChatShared(ctx context.Context, msg *Message) {
 		now := time.Now().UTC()
 		if _, err := a.Store.Chats.UpdateOne(ctx, bson.M{"_id": target.ID}, bson.M{
 			"$set": bson.M{
-				"chat_id":     shared.ChatID,
+				"chat_id":     chatID,
 				"title":       title,
 				"username":    usernamePtr,
 				"is_private":  isPrivate,
@@ -1994,18 +2033,18 @@ func (a *App) handleChatShared(ctx context.Context, msg *Message) {
 		linkCode = target.Code
 	} else {
 		var existing ChatDoc
-		if err := a.Store.Chats.FindOne(ctx, bson.M{"chat_id": shared.ChatID, "active": true}).Decode(&existing); err == nil {
+		if err := a.Store.Chats.FindOne(ctx, bson.M{"chat_id": chatID, "active": true}).Decode(&existing); err == nil {
 			a.Store.DeleteUIState(ctx, key)
 			exTitle := existing.Title
 			if exTitle == "" {
-				exTitle = strconv.FormatInt(shared.ChatID, 10)
+				exTitle = strconv.FormatInt(chatID, 10)
 			}
 			a.restorePickerPanel(ctx, state, fmt.Sprintf("This chat has already been added: %s", html.EscapeString(exTitle)), "")
 			return
 		}
 		code := randomDeepCode(25)
 		_, err := a.Store.Chats.InsertOne(ctx, ChatDoc{
-			ChatID:    shared.ChatID,
+			ChatID:    chatID,
 			Title:     title,
 			Code:      code,
 			Username:  usernamePtr,
