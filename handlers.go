@@ -1899,8 +1899,11 @@ func (a *App) restorePickerPanel(ctx context.Context, ownerID int64, state *UISt
 			})
 		}
 		if linkMessage, err := a.Bot.SendMessage(ctx, SendMessageParams{
-			ChatID:             state.PanelChatID,
-			Text:               copyLink,
+			ChatID: state.PanelChatID,
+			Text: fmt.Sprintf(
+				"<b><u>YOUR DEEPLINK</u></b>\n\n<i>%s</i>",
+				html.EscapeString(copyLink),
+			),
 			LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
 			ReplyMarkup: &InlineKeyboardMarkup{
 				InlineKeyboard: [][]InlineKeyboardButton{{
