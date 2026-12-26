@@ -221,7 +221,10 @@ func TestSameOwnerUIStateUsesStableMessageIdentity(t *testing.T) {
 }
 
 func TestRandomSecretTokenAndRequestIDRanges(t *testing.T) {
-	token := randomSecretToken()
+	token, err := randomSecretToken()
+	if err != nil {
+		t.Fatalf("randomSecretToken() error = %v", err)
+	}
 	if len(token) != 43 {
 		t.Fatalf("randomSecretToken() length = %d, want 43", len(token))
 	}
