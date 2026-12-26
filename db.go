@@ -201,22 +201,22 @@ type IssuedLink struct {
 }
 
 type UIStateDoc struct {
-	ID              string     `bson:"_id"`
-	MessageID       int64      `bson:"message_id,omitempty"`
-	Page            int        `bson:"page,omitempty"`
-	BackCallback    string     `bson:"back_callback,omitempty"`
-	SettingsRoot    bool       `bson:"settings_root,omitempty"`
-	Action          string     `bson:"action,omitempty"`
-	TargetCode      string     `bson:"target_code,omitempty"`
-	PanelChatID     int64      `bson:"panel_chat_id,omitempty"`
-	PanelMessageID  int64      `bson:"panel_message_id,omitempty"`
+	ID                    string     `bson:"_id"`
+	MessageID             int64      `bson:"message_id,omitempty"`
+	Page                  int        `bson:"page,omitempty"`
+	BackCallback          string     `bson:"back_callback,omitempty"`
+	SettingsRoot          bool       `bson:"settings_root,omitempty"`
+	Action                string     `bson:"action,omitempty"`
+	TargetCode            string     `bson:"target_code,omitempty"`
+	PanelChatID           int64      `bson:"panel_chat_id,omitempty"`
+	PanelMessageID        int64      `bson:"panel_message_id,omitempty"`
 	PromptMessageID       int64      `bson:"prompt_message_id,omitempty"`
 	ExtraPromptMessageIDs []int64    `bson:"extra_prompt_message_ids,omitempty"`
-	HomePage        int        `bson:"home_page,omitempty"`
-	ButtonText      string     `bson:"button_text,omitempty"`
-	ChatID          int64      `bson:"chat_id,omitempty"`
-	Pin             bool       `bson:"pin,omitempty"`
-	UpdatedAt       *time.Time `bson:"updated_at,omitempty"`
+	HomePage              int        `bson:"home_page,omitempty"`
+	ButtonText            string     `bson:"button_text,omitempty"`
+	ChatID                int64      `bson:"chat_id,omitempty"`
+	Pin                   bool       `bson:"pin,omitempty"`
+	UpdatedAt             *time.Time `bson:"updated_at,omitempty"`
 }
 
 type BroadcastTaskDoc struct {
