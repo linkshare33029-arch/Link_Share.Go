@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: link-share-go-template
+    name: Link_Share.Go
     runtime: go
     region: singapore
     plan: free
