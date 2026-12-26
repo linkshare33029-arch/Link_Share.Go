@@ -658,8 +658,8 @@ func (a *App) expireOneLink(taskCtx context.Context, key string, rec IssuedLink)
 		a.expiryMu.Unlock()
 	}()
 
-	// Revoke exactly 5 seconds after the invite link expires.
-	delay := time.Until(rec.ExpiresAt.UTC().Add(5 * time.Second))
+	// Begin revocation as soon as Telegram's invite expiry timestamp is reached.
+	delay := time.Until(rec.ExpiresAt.UTC())
 	if delay > 0 {
 		timer := time.NewTimer(delay)
 		select {
@@ -1325,9 +1325,9 @@ func (a *App) handleAllSettingsNav(ctx context.Context, call *CallbackQuery, act
 		updated = a.editPanel(ctx, call.Message, chatsRootBody(), chatsRootKeyboard())
 		if updated {
 			a.Store.UpsertUIState(ctx, fmt.Sprintf("home:%d", chatID), bson.M{
-				"message_id": call.Message.MessageID,
-				"page": 0,
-				"action": "chatsroot",
+				"message_id":    call.Message.MessageID,
+				"page":          0,
+				"action":        "chatsroot",
 				"back_callback": "allsettings:home",
 			})
 		}
@@ -1341,9 +1341,9 @@ func (a *App) handleAllSettingsNav(ctx context.Context, call *CallbackQuery, act
 		updated = a.editPanel(ctx, call.Message, homeText(), mainKeyboard(items, page, "allsettings:chats", false))
 		if updated {
 			a.Store.UpsertUIState(ctx, fmt.Sprintf("home:%d", chatID), bson.M{
-				"message_id": call.Message.MessageID,
-				"page": page,
-				"action": "addedchats",
+				"message_id":    call.Message.MessageID,
+				"page":          page,
+				"action":        "addedchats",
 				"back_callback": "allsettings:chats",
 			})
 		}
@@ -1680,12 +1680,12 @@ func (a *App) handleAddMenu(ctx context.Context, call *CallbackQuery) {
 		return
 	}
 	a.Store.UpsertUIState(ctx, fmt.Sprintf("picker:%d", call.From.ID), bson.M{
-		"action": pickerAction,
+		"action":            pickerAction,
 		"prompt_message_id": prompt.MessageID,
-		"panel_chat_id": call.Message.Chat.ID,
-		"panel_message_id": call.Message.MessageID,
-		"home_page": homePage,
-		"back_callback": parentBack,
+		"panel_chat_id":     call.Message.Chat.ID,
+		"panel_message_id":  call.Message.MessageID,
+		"home_page":         homePage,
+		"back_callback":     parentBack,
 	})
 }
 
@@ -1702,6 +1702,9 @@ func (a *App) handleReplaceMenu(ctx context.Context, call *CallbackQuery, code s
 	}
 	panelBack := "chat:" + code
 	parentBack := "home"
+	if homeState != nil && homeState.BackCallback != "" {
+		parentBack = homeState.BackCallback
+	}
 	if !a.editPanel(
 		ctx,
 		call.Message,
@@ -1781,7 +1784,7 @@ func (a *App) restorePickerPanel(ctx context.Context, state *UIStateDoc, notice 
 		if item, ok := a.Store.GetChatByCodeCached(code); ok {
 			deepLink := fmt.Sprintf("https://t.me/%s?start=%s", a.Bot.Me.Username, code)
 			restoreBody = chatDetailBody(item, deepLink)
-			restoreMarkup = detailKeyboard(code, "home")
+			restoreMarkup = detailKeyboard(code, state.BackCallback)
 		}
 	case state.Action == "add_from_chatsroot":
 		restoreBody = chatsRootBody()
@@ -2072,8 +2075,13 @@ func (a *App) handleChatDetail(ctx context.Context, call *CallbackQuery, code st
 		return
 	}
 	deepLink := fmt.Sprintf("https://t.me/%s?start=%s", a.Bot.Me.Username, code)
+	homeState := a.Store.FindUIState(ctx, fmt.Sprintf("home:%d", call.Message.Chat.ID))
+	backCallback := "home"
+	if homeState != nil && homeState.BackCallback != "" {
+		backCallback = homeState.BackCallback
+	}
 	_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "", false)
-	a.editPanel(ctx, call.Message, chatDetailBody(item, deepLink), detailKeyboard(code, "home"))
+	a.editPanel(ctx, call.Message, chatDetailBody(item, deepLink), detailKeyboard(code, backCallback))
 }
 
 func (a *App) handleSettingsCallback(ctx context.Context, call *CallbackQuery) {
