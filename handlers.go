@@ -699,6 +699,7 @@ func (a *App) revokeRecord(ctx context.Context, rec *IssuedLink) bool {
 	now := time.Now().UTC()
 	if _, updateErr := a.Store.Issued.UpdateOne(ctx, bson.M{"_id": rec.ID}, bson.M{
 		"$set": bson.M{"revoked": true, "revoked_at": now},
+		"$unset": bson.M{"next_revoke_at": "", "last_revoke_error": ""},
 	}); updateErr != nil {
 		rec.LastRevokeError = fmt.Sprintf("Telegram revoke succeeded but the database could not record it: %v", updateErr)
 		log.Printf("Could not persist revoked invite for chat %d: %v", rec.ChatID, updateErr)
@@ -749,9 +750,12 @@ func (a *App) expireOneLink(taskCtx context.Context, key string, rec IssuedLink)
 		a.expiryMu.Unlock()
 	}()
 
-	// Begin revocation as soon as Telegram's invite expiry timestamp is reached.
-	delay := time.Until(rec.ExpiresAt.UTC())
-	if delay > 0 {
+	// Resume from the persisted retry deadline after a process restart.
+	waitUntil := rec.ExpiresAt.UTC()
+	if rec.NextRevokeAt != nil && rec.NextRevokeAt.After(waitUntil) {
+		waitUntil = rec.NextRevokeAt.UTC()
+	}
+	if delay := time.Until(waitUntil); delay > 0 {
 		timer := time.NewTimer(delay)
 		select {
 		case <-taskCtx.Done():
@@ -761,8 +765,9 @@ func (a *App) expireOneLink(taskCtx context.Context, key string, rec IssuedLink)
 		}
 	}
 
-	lastError := "Unknown revoke failure"
-	for attempt := 0; attempt < 1+inviteRevokeMaxRetries; attempt++ {
+	lastError := rec.LastRevokeError
+	totalAttempts := 1 + inviteRevokeMaxRetries
+	for rec.RevokeAttempts < totalAttempts {
 		if taskCtx.Err() != nil {
 			return
 		}
@@ -776,13 +781,36 @@ func (a *App) expireOneLink(taskCtx context.Context, key string, rec IssuedLink)
 		} else {
 			lastError = "Telegram did not confirm revocation; no API error text was returned."
 		}
-		if attempt < inviteRevokeMaxRetries {
-			timer := time.NewTimer(inviteRevokeRetryInterval)
-			select {
-			case <-taskCtx.Done():
-				timer.Stop()
-				return
-			case <-timer.C:
+
+		rec.RevokeAttempts++
+		rec.LastRevokeError = lastError
+		update := bson.M{"$set": bson.M{
+			"revoke_attempts":  rec.RevokeAttempts,
+			"last_revoke_error": lastError,
+		}}
+		if rec.RevokeAttempts < totalAttempts {
+			next := time.Now().UTC().Add(inviteRevokeRetryInterval)
+			rec.NextRevokeAt = &next
+			update["$set"].(bson.M)["next_revoke_at"] = next
+		} else {
+			rec.NextRevokeAt = nil
+			update["$unset"] = bson.M{"next_revoke_at": ""}
+		}
+		if _, persistErr := a.Store.Issued.UpdateOne(taskCtx, bson.M{"_id": rec.ID, "revoked": false}, update); persistErr != nil {
+			log.Printf("Could not persist invite revoke retry checkpoint for chat %d: %v", rec.ChatID, persistErr)
+			return
+		}
+
+		if rec.RevokeAttempts < totalAttempts {
+			delay := time.Until(*rec.NextRevokeAt)
+			if delay > 0 {
+				timer := time.NewTimer(delay)
+				select {
+				case <-taskCtx.Done():
+					timer.Stop()
+					return
+				case <-timer.C:
+				}
 			}
 		}
 	}
