@@ -407,7 +407,7 @@ func (s *Store) TrackUserAsync(userID int64) {
 								bson.M{
 									"$cond": bson.A{
 										bson.M{"$eq": bson.A{"$$current", ""}},
-										"$$new_id",
+										"$new_id",
 										bson.M{"$concat": bson.A{"$$current", ", ", "$$new_id"}},
 									},
 								},
