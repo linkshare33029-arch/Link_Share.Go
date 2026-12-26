@@ -1382,13 +1382,10 @@ func (a *App) handleStartCfgCallback(ctx context.Context, call *CallbackQuery, a
 	if navState != nil && navState.SettingsRoot {
 		backCallback = "allsettings:home"
 	}
-	if action != "cancel" {
-		a.clearOwnerPrompt(ctx, call.From.ID)
-	}
+	oldPrompt := a.Store.FindUIState(ctx, fmt.Sprintf("prompt:%d", call.From.ID))
 
 	if action == "cancel" {
 		pending := a.Store.FindUIState(ctx, fmt.Sprintf("prompt:%d", call.From.ID))
-		a.clearOwnerPrompt(ctx, call.From.ID)
 		_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "Cancelled", false)
 		if pending != nil {
 			var body string
@@ -1403,20 +1400,25 @@ func (a *App) handleStartCfgCallback(ctx context.Context, call *CallbackQuery, a
 			default:
 				body, markup = startSettingsBody(cfg), startSettingsKeyboard(backCallback)
 			}
-			_ = a.Bot.EditMessageText(ctx, EditMessageTextParams{
-				ChatID:      pending.PanelChatID,
-				MessageID:   pending.PanelMessageID,
-				Text:        body,
-				ReplyMarkup: markup,
+			err := a.Bot.EditMessageText(ctx, EditMessageTextParams{
+				ChatID:             pending.PanelChatID,
+				MessageID:          pending.PanelMessageID,
+				Text:               body,
+				ReplyMarkup:        markup,
+				LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
 			})
+			if err == nil || isMessageNotModified(err) {
+				a.clearOwnerPrompt(ctx, call.From.ID)
+			}
 		}
 		return
 	}
 
 	if action == "home" || action == "close" {
-		a.clearOwnerPrompt(ctx, call.From.ID)
 		_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "", false)
-		a.editPanel(ctx, call.Message, startSettingsBody(cfg), startSettingsKeyboard(backCallback))
+		if a.editPanel(ctx, call.Message, startSettingsBody(cfg), startSettingsKeyboard(backCallback)) {
+			a.clearOwnerPrompt(ctx, call.From.ID)
+		}
 		return
 	}
 
@@ -1440,15 +1442,18 @@ func (a *App) handleStartCfgCallback(ctx context.Context, call *CallbackQuery, a
 	}
 
 	if action == "buttons" {
-		a.clearOwnerPrompt(ctx, call.From.ID)
 		_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "", false)
-		a.editPanel(ctx, call.Message, startButtonsBody(cfg), startButtonsKeyboard(cfg))
+		if a.editPanel(ctx, call.Message, startButtonsBody(cfg), startButtonsKeyboard(cfg)) {
+			a.clearOwnerPrompt(ctx, call.From.ID)
+		}
 		return
 	}
 
 	if action == "caption" {
 		_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "", false)
-		a.editPanel(ctx, call.Message, "<b><u>CAPTION</u></b>\n\n<i>Customize your bot's start message Caption.</i>", startSubmenuKeyboard("caption", cfg))
+		if a.editPanel(ctx, call.Message, "<b><u>CAPTION</u></b>\n\n<i>Customize your bot's start message caption.</i>", startSubmenuKeyboard("caption", cfg)) {
+			a.clearOwnerPrompt(ctx, call.From.ID)
+		}
 		return
 	}
 
@@ -1471,13 +1476,17 @@ func (a *App) handleStartCfgCallback(ctx context.Context, call *CallbackQuery, a
 		a.Store.CleanupEmptyStartConfig(ctx)
 		cfg, _ = a.Store.GetStartConfig(ctx)
 		_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "✨ Successfully Restored to default.", true)
-		a.editPanel(ctx, call.Message, "<b><u>CAPTION</u></b>\n\n<i>Customize your bot's start message Caption.</i>", startSubmenuKeyboard("caption", cfg))
+		if a.editPanel(ctx, call.Message, "<b><u>CAPTION</u></b>\n\n<i>Customize your bot's start message caption.</i>", startSubmenuKeyboard("caption", cfg)) {
+			a.clearOwnerPrompt(ctx, call.From.ID)
+		}
 		return
 	}
 
 	if action == "media" {
 		_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "", false)
-		a.editPanel(ctx, call.Message, "<b><u>MEDIA</u></b>\n\n<i>Include an image or GIF with your start message.</i>", startSubmenuKeyboard("media", cfg))
+		if a.editPanel(ctx, call.Message, "<b><u>MEDIA</u></b>\n\n<i>Include an image or GIF with your start message.</i>", startSubmenuKeyboard("media", cfg)) {
+			a.clearOwnerPrompt(ctx, call.From.ID)
+		}
 		return
 	}
 
@@ -1519,7 +1528,9 @@ func (a *App) handleStartCfgCallback(ctx context.Context, call *CallbackQuery, a
 			a.Store.InvalidateStartConfig()
 			cfg, _ = a.Store.GetStartConfig(ctx)
 			_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, fmt.Sprintf("Button %d disabled", idx), false)
-			a.editPanel(ctx, call.Message, startButtonsBody(cfg), startButtonsKeyboard(cfg))
+			if a.editPanel(ctx, call.Message, startButtonsBody(cfg), startButtonsKeyboard(cfg)) {
+				a.clearOwnerPrompt(ctx, call.From.ID)
+			}
 			return
 		}
 		promptAction = fmt.Sprintf("start_button_text_%d", idx)
@@ -1547,6 +1558,9 @@ func (a *App) handleStartCfgCallback(ctx context.Context, call *CallbackQuery, a
 			"prompt_message_id": prompt.MessageID,
 			"updated_at":        now,
 		})
+		if oldPrompt != nil && oldPrompt.PromptMessageID != 0 {
+			_ = a.Bot.DeleteMessage(ctx, oldPrompt.PanelChatID, oldPrompt.PromptMessageID)
+		}
 	}
 	_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "", false)
 }
