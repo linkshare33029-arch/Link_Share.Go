@@ -419,7 +419,7 @@ func (a *App) beginBroadcast(ctx context.Context, msg *Message, pin bool) {
 		if err := a.startBroadcastTask(ctx, &source, chatID, ownerID, pin); err != nil {
 			sent, sendErr := a.Bot.SendMessage(ctx, SendMessageParams{
 				ChatID: chatID,
-				Text: "<i>Could not start the broadcast task. Please try again.</i>",
+				Text:   "<i>Could not start the broadcast task. Please try again.</i>",
 			})
 			if sendErr == nil {
 				a.finishOwnerCommandAfterResponse(ctx, msg, cleanup, ownerMessageRef{
@@ -430,7 +430,7 @@ func (a *App) beginBroadcast(ctx context.Context, msg *Message, pin bool) {
 		}
 		sent, sendErr := a.Bot.SendMessage(ctx, SendMessageParams{
 			ChatID: chatID,
-			Text: "<i>✨ Broadcast started successfully.</i>",
+			Text:   "<i>✨ Broadcast started successfully.</i>",
 		})
 		if sendErr == nil {
 			a.finishOwnerCommandAfterResponse(ctx, msg, cleanup, ownerMessageRef{
@@ -442,7 +442,7 @@ func (a *App) beginBroadcast(ctx context.Context, msg *Message, pin bool) {
 
 	prompt, err := a.Bot.SendMessage(ctx, SendMessageParams{
 		ChatID: chatID,
-		Text: "<i>Send or forward the message you want to broadcast. You have 30 seconds.</i>",
+		Text:   "<i>Send or forward the message you want to broadcast. You have 30 seconds.</i>",
 	})
 	if err != nil {
 		return
