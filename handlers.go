@@ -1038,11 +1038,13 @@ func (a *App) refreshHomePanels(ctx context.Context) {
 
 // --- Broadcast ---
 
-func (a *App) cancelBroadcast(ctx context.Context, ownerID, chatID int64) {
+func (a *App) cancelBroadcast(ctx context.Context, ownerID, chatID int64) bool {
 	a.broadcastMu.Lock()
+	_, hadActiveTask := a.broadcastCancels[ownerID]
 	if cancel, ok := a.broadcastCancels[ownerID]; ok {
 		cancel()
 		delete(a.broadcastCancels, ownerID)
+		delete(a.broadcastContexts, ownerID)
 	}
 	a.broadcastMu.Unlock()
 
@@ -1058,19 +1060,43 @@ func (a *App) cancelBroadcast(ctx context.Context, ownerID, chatID int64) {
 			_ = a.Bot.DeleteMessage(ctx, targetChat, state.PromptMessageID)
 		}
 	}
+	return hadActiveTask || state != nil
 }
 
-func (a *App) runBroadcast(sourceMsg *Message, chatID int64, pin bool) {
+func (a *App) startBroadcastTask(sourceMsg *Message, chatID, ownerID int64, pin bool) {
 	if sourceMsg == nil || sourceMsg.Chat == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(a.RootCtx, 30*time.Minute)
-	defer cancel()
+	taskCtx, cancel := context.WithCancel(a.RootCtx)
+	a.broadcastMu.Lock()
+	if oldCancel, ok := a.broadcastCancels[ownerID]; ok {
+		oldCancel()
+	}
+	a.broadcastCancels[ownerID] = cancel
+	a.broadcastContexts[ownerID] = taskCtx
+	a.broadcastMu.Unlock()
+	go a.runBroadcast(taskCtx, sourceMsg, chatID, ownerID, pin)
+}
+
+func (a *App) runBroadcast(ctx context.Context, sourceMsg *Message, chatID, ownerID int64, pin bool) {
+	defer func() {
+		a.broadcastMu.Lock()
+		if current, ok := a.broadcastContexts[ownerID]; ok && current == ctx {
+			delete(a.broadcastContexts, ownerID)
+			delete(a.broadcastCancels, ownerID)
+		}
+		a.broadcastMu.Unlock()
+	}()
+	if sourceMsg == nil || sourceMsg.Chat == nil {
+		return
+	}
 
 	var usersDoc struct {
 		ID string `bson:"id"`
 	}
-	_ = a.Store.Users.FindOne(ctx, bson.M{"_id": "all"}).Decode(&usersDoc)
+	if err := a.Store.Users.FindOne(ctx, bson.M{"_id": "all"}).Decode(&usersDoc); err != nil && ctx.Err() != nil {
+		return
+	}
 
 	var recipientIDs []int64
 	seen := make(map[int64]bool)
@@ -1100,31 +1126,58 @@ func (a *App) runBroadcast(sourceMsg *Message, chatID int64, pin bool) {
 
 	delivered, failed, pinned, pinFailed := 0, 0, 0, 0
 	for _, uid := range recipientIDs {
+		if ctx.Err() != nil {
+			return
+		}
 		copied, err := a.Bot.CopyMessage(ctx, uid, sourceMsg.Chat.ID, sourceMsg.MessageID, sourceMsg.ReplyMarkup, !a.isOwner(uid))
 		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			var apiErr *TelegramAPIError
+			if !errors.As(err, &apiErr) {
+				// Delivery status is ambiguous for transport errors. Stop rather
+				// than blindly retrying or skipping this recipient.
+				log.Printf("Broadcast delivery outcome is uncertain for user %d; task stopped for review: %v", uid, err)
+				_, _ = a.Bot.SendMessage(ctx, SendMessageParams{
+					ChatID: chatID,
+					Text:   "<i>Broadcast stopped because a delivery result could not be confirmed. Review the last recipient before starting another broadcast.</i>",
+				})
+				return
+			}
 			failed++
 			log.Printf("Broadcast delivery failed for user %d: %v", uid, err)
-		} else {
-			delivered++
-			if pin {
-				if pErr := a.Bot.PinChatMessage(ctx, uid, copied.MessageID, true); pErr != nil {
-					pinFailed++
-					log.Printf("Broadcast pin failed for user %d: %v", uid, pErr)
-				} else {
-					pinned++
+			continue
+		}
+
+		delivered++
+		if pin {
+			if ctx.Err() != nil {
+				return
+			}
+			if pErr := a.Bot.PinChatMessage(ctx, uid, copied.MessageID, true); pErr != nil {
+				if ctx.Err() != nil {
+					return
 				}
+				pinFailed++
+				log.Printf("Broadcast pin failed for user %d: %v", uid, pErr)
+			} else {
+				pinned++
 			}
 		}
-		time.Sleep(40 * time.Millisecond)
 	}
 
+	if ctx.Err() != nil {
+		return
+	}
 	result := fmt.Sprintf(
-		"<b>✨ Broadcast completed.</b>\n\n<b>Users:</b> %d\n<b>Delivered:</b> %d\n<b>Failed:</b> %d",
+		"<i>✨ Broadcast completed.\n\nUsers: %d\nDelivered: %d\nFailed: %d",
 		len(recipientIDs), delivered, failed,
 	)
 	if pin {
-		result += fmt.Sprintf("\n<b>Pinned:</b> %d\n<b>Pin failed:</b> %d", pinned, pinFailed)
+		result += fmt.Sprintf("\nPinned: %d\nPin failed: %d", pinned, pinFailed)
 	}
+	result += "</i>"
 	_, _ = a.Bot.SendMessage(ctx, SendMessageParams{
 		ChatID: chatID,
 		Text:   result,
@@ -1132,12 +1185,6 @@ func (a *App) runBroadcast(sourceMsg *Message, chatID int64, pin bool) {
 }
 
 func (a *App) broadcastTimeout(tCtx context.Context, ownerID, chatID int64) {
-	defer func() {
-		a.broadcastMu.Lock()
-		delete(a.broadcastCancels, ownerID)
-		a.broadcastMu.Unlock()
-	}()
-
 	timer := time.NewTimer(30 * time.Second)
 	select {
 	case <-tCtx.Done():
@@ -1165,13 +1212,11 @@ func (a *App) beginBroadcast(ctx context.Context, msg *Message, pin bool) {
 	ownerID, chatID := msg.From.ID, msg.Chat.ID
 	cleanup := a.snapshotOwnerUI(ctx, chatID, ownerID)
 
-	var prompt *Message
-	var err error
 	promptText := "<i>Send or forward the message you want to broadcast. You have 30 seconds.</i>"
 	if msg.ReplyToMessage != nil {
 		promptText = "<i>✨ Broadcast started.</i>"
 	}
-	prompt, err = a.Bot.SendMessage(ctx, SendMessageParams{ChatID: chatID, Text: promptText})
+	prompt, err := a.Bot.SendMessage(ctx, SendMessageParams{ChatID: chatID, Text: promptText})
 	if err != nil {
 		return
 	}
@@ -1183,14 +1228,15 @@ func (a *App) beginBroadcast(ctx context.Context, msg *Message, pin bool) {
 			"prompt_message_id": prompt.MessageID,
 			"pin":               pin,
 		})
-		tCtx, cancel := context.WithCancel(a.RootCtx)
+		taskCtx, cancel := context.WithCancel(a.RootCtx)
 		a.broadcastMu.Lock()
 		a.broadcastCancels[ownerID] = cancel
+		a.broadcastContexts[ownerID] = taskCtx
 		a.broadcastMu.Unlock()
-		go a.broadcastTimeout(tCtx, ownerID, chatID)
+		go a.broadcastTimeout(taskCtx, ownerID, chatID)
 	} else {
 		replyCopy := *msg.ReplyToMessage
-		go a.runBroadcast(&replyCopy, chatID, pin)
+		a.startBroadcastTask(&replyCopy, chatID, ownerID, pin)
 	}
 	a.finishOwnerCommandAfterResponse(ctx, msg, cleanup, ownerMessageRef{})
 }
