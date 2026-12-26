@@ -1654,9 +1654,6 @@ func (a *App) handleAddMenu(ctx context.Context, call *CallbackQuery) {
 	backCallback := "home"
 	if homeState != nil {
 		homePage = homeState.Page
-		if homeState.BackCallback != "" {
-			backCallback = homeState.BackCallback
-		}
 	}
 	if settingsState != nil && settingsState.SettingsRoot {
 		backCallback = "allsettings:chatsroot"
@@ -1690,17 +1687,13 @@ func (a *App) handleReplaceMenu(ctx context.Context, call *CallbackQuery, code s
 		return
 	}
 	_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "", false)
-	panelBack := "home"
-	parentBack := "home"
 	homeState := a.Store.FindUIState(ctx, fmt.Sprintf("home:%d", call.Message.Chat.ID))
 	homePage := 0
 	if homeState != nil {
 		homePage = homeState.Page
-		if homeState.BackCallback != "" {
-			parentBack = homeState.BackCallback
-		}
 	}
-	panelBack = "chat:" + code
+	panelBack := "chat:" + code
+	parentBack := "home"
 	a.editPanel(
 		ctx,
 		call.Message,
@@ -1778,7 +1771,7 @@ func (a *App) restorePickerPanel(ctx context.Context, state *UIStateDoc, notice 
 		if item, ok := a.Store.GetChatByCodeCached(code); ok {
 			deepLink := fmt.Sprintf("https://t.me/%s?start=%s", a.Bot.Me.Username, code)
 			restoreBody = chatDetailBody(item, deepLink)
-			restoreMarkup = detailKeyboard(code, state.BackCallback)
+			restoreMarkup = detailKeyboard(code, "home")
 		}
 	case state.BackCallback == "allsettings:chatsroot":
 		restoreBody = chatsRootBody()
@@ -2050,12 +2043,8 @@ func (a *App) handleChatDetail(ctx context.Context, call *CallbackQuery, code st
 		return
 	}
 	deepLink := fmt.Sprintf("https://t.me/%s?start=%s", a.Bot.Me.Username, code)
-	backCallback := "home"
-	if state := a.Store.FindUIState(ctx, fmt.Sprintf("home:%d", call.Message.Chat.ID)); state != nil && state.BackCallback != "" {
-		backCallback = state.BackCallback
-	}
 	_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "", false)
-	a.editPanel(ctx, call.Message, chatDetailBody(item, deepLink), detailKeyboard(code, backCallback))
+	a.editPanel(ctx, call.Message, chatDetailBody(item, deepLink), detailKeyboard(code, "home"))
 }
 
 func (a *App) handleSettingsCallback(ctx context.Context, call *CallbackQuery) {
