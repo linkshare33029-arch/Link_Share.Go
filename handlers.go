@@ -938,8 +938,7 @@ func (a *App) expireOneLink(taskCtx context.Context, key string, rec IssuedLink)
 		a.scheduleRevokeReportRetry(rec)
 	}
 	deleteCancel()
-
-
+}
 
 // --- Owner UI Panel Helpers ---
 
