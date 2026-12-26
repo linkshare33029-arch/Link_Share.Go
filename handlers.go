@@ -2335,14 +2335,19 @@ func (a *App) handleChatDetail(ctx context.Context, call *CallbackQuery, code st
 	}
 }
 
+func settingsBackCallback(state *UIStateDoc) string {
+	if state != nil && state.SettingsRoot {
+		return "allsettings:home"
+	}
+	return ""
+}
+
 func (a *App) handleSettingsCallback(ctx context.Context, call *CallbackQuery) {
 	chatID := call.Message.Chat.ID
 	state := a.Store.FindUIState(ctx, fmt.Sprintf("settings:%d", chatID))
 	homeState := a.Store.FindUIState(ctx, fmt.Sprintf("home:%d", chatID))
-	backCallback := ""
-	if state != nil && state.SettingsRoot {
-		backCallback = "allsettings:home"
-	} else if homeState != nil {
+	backCallback := settingsBackCallback(state)
+	if backCallback == "" && homeState != nil {
 		backCallback = "home"
 	}
 	_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "", false)
@@ -2361,10 +2366,8 @@ func (a *App) handleCfgDefault(ctx context.Context, call *CallbackQuery) {
 	chatID := call.Message.Chat.ID
 	state := a.Store.FindUIState(ctx, fmt.Sprintf("settings:%d", chatID))
 	homeState := a.Store.FindUIState(ctx, fmt.Sprintf("home:%d", chatID))
-	backCallback := ""
-	if state != nil && state.SettingsRoot {
-		backCallback = "allsettings:home"
-	} else if homeState != nil {
+	backCallback := settingsBackCallback(state)
+	if backCallback == "" && homeState != nil {
 		backCallback = "home"
 	}
 	_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "✨ ✅ Successfully reset all to defaults", false)
@@ -2706,10 +2709,7 @@ func (a *App) handleOwnerInput(ctx context.Context, msg *Message) {
 		}
 	} else {
 		body := "<b><u>LINKS POST</u></b>\n\n<i>✨ Links Post settings updated successfully.</i>"
-		backCallback := ""
-		if settingsState := a.Store.FindUIState(ctx, fmt.Sprintf("settings:%d", pending.PanelChatID)); settingsState != nil && settingsState.SettingsRoot {
-			backCallback = "allsettings:home"
-		}
+		backCallback := settingsBackCallback(a.Store.FindUIState(ctx, fmt.Sprintf("settings:%d", pending.PanelChatID)))
 		err := a.Bot.EditMessageText(ctx, EditMessageTextParams{
 			ChatID:             pending.PanelChatID,
 			MessageID:          pending.PanelMessageID,
