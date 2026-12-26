@@ -282,9 +282,17 @@ func TestSettingsAndChatsRootKeyboardsHaveExpectedNavigation(t *testing.T) {
 		t.Fatalf("Chats root buttons are incorrect: %#v", chats.InlineKeyboard)
 	}
 
-	root := allSettingsKeyboard(true)
-	if len(root.InlineKeyboard) != 3 || root.InlineKeyboard[2][0].CallbackData != "allsettings:back" {
-		t.Fatalf("All Settings Back row is incorrect: %#v", root.InlineKeyboard)
+	root := allSettingsKeyboard(false)
+	if len(root.InlineKeyboard) != 2 ||
+		root.InlineKeyboard[1][0].CallbackData != "allsettings:links" ||
+		root.InlineKeyboard[1][0].Text != smallCapsLabel("Links Post") {
+		t.Fatalf("Links Post must be the bottom button on the root panel: %#v", root.InlineKeyboard)
+	}
+	withBack := allSettingsKeyboard(true)
+	if len(withBack.InlineKeyboard) != 3 ||
+		withBack.InlineKeyboard[1][0].CallbackData != "allsettings:links" ||
+		withBack.InlineKeyboard[2][0].CallbackData != "allsettings:back" {
+		t.Fatalf("All Settings button order or Back row is incorrect: %#v", withBack.InlineKeyboard)
 	}
 }
 
