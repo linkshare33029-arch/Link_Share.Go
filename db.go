@@ -219,27 +219,27 @@ type UIStateDoc struct {
 }
 
 type BroadcastTaskDoc struct {
-	ID               string     `bson:"_id"`
-	OwnerID          int64      `bson:"owner_id"`
-	ChatID           int64      `bson:"chat_id"`
-	SourceChatID     int64      `bson:"source_chat_id"`
+	ID               string                `bson:"_id"`
+	OwnerID          int64                 `bson:"owner_id"`
+	ChatID           int64                 `bson:"chat_id"`
+	SourceChatID     int64                 `bson:"source_chat_id"`
 	SourceMessageID  int64                 `bson:"source_message_id"`
 	ReplyMarkup      *InlineKeyboardMarkup `bson:"reply_markup,omitempty"`
-	RecipientIDs     []int64                `bson:"recipient_ids"`
-	NextIndex        int        `bson:"next_index"`
-	Pin              bool       `bson:"pin"`
-	Delivered        int        `bson:"delivered"`
-	Failed           int        `bson:"failed"`
-	Pinned           int        `bson:"pinned"`
-	PinFailed        int        `bson:"pin_failed"`
-	Status           string     `bson:"status"`
-	Operation        string     `bson:"operation,omitempty"`
-	CurrentUserID    int64      `bson:"current_user_id,omitempty"`
-	CurrentMessageID int64      `bson:"current_message_id,omitempty"`
-	RetryAt          *time.Time `bson:"retry_at,omitempty"`
-	LastError        string     `bson:"last_error,omitempty"`
-	CreatedAt        time.Time  `bson:"created_at"`
-	UpdatedAt        time.Time  `bson:"updated_at"`
+	RecipientIDs     []int64               `bson:"recipient_ids"`
+	NextIndex        int                   `bson:"next_index"`
+	Pin              bool                  `bson:"pin"`
+	Delivered        int                   `bson:"delivered"`
+	Failed           int                   `bson:"failed"`
+	Pinned           int                   `bson:"pinned"`
+	PinFailed        int                   `bson:"pin_failed"`
+	Status           string                `bson:"status"`
+	Operation        string                `bson:"operation,omitempty"`
+	CurrentUserID    int64                 `bson:"current_user_id,omitempty"`
+	CurrentMessageID int64                 `bson:"current_message_id,omitempty"`
+	RetryAt          *time.Time            `bson:"retry_at,omitempty"`
+	LastError        string                `bson:"last_error,omitempty"`
+	CreatedAt        time.Time             `bson:"created_at"`
+	UpdatedAt        time.Time             `bson:"updated_at"`
 }
 
 type Store struct {
