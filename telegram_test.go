@@ -76,3 +76,71 @@ func TestTelegramCallFloodWaitHonoursCancellation(t *testing.T) {
 		t.Fatalf("request attempts = %d, want 1 after cancellation", got)
 	}
 }
+
+func TestTelegramCallDoesNotRetryServerFailure(t *testing.T) {
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"ok":false,"error_code":500,"description":"Internal Server Error"}`))
+	}))
+	defer server.Close()
+
+	bot := &Bot{BaseURL: server.URL + "/", Client: server.Client()}
+	err := bot.call(context.Background(), "sendMessage", map[string]any{"chat_id": 1, "text": "test"}, nil)
+	if err == nil {
+		t.Fatal("expected Telegram API error")
+	}
+	if got := attempts.Load(); got != 1 {
+		t.Fatalf("request attempts = %d, want 1", got)
+	}
+}
+
+func TestTelegramCallDoesNotRetryFloodWaitWithoutRetryAfter(t *testing.T) {
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"ok":false,"error_code":429,"description":"Too Many Requests"}`))
+	}))
+	defer server.Close()
+
+	bot := &Bot{BaseURL: server.URL + "/", Client: server.Client()}
+	err := bot.call(context.Background(), "sendMessage", map[string]any{"chat_id": 1, "text": "test"}, nil)
+	if err == nil {
+		t.Fatal("expected Telegram API error when retry_after is missing")
+	}
+	if got := attempts.Load(); got != 1 {
+		t.Fatalf("request attempts = %d, want 1", got)
+	}
+}
+
+func TestTelegramErrorClassification(t *testing.T) {
+	tests := []struct {
+		name        string
+		err         error
+		badRequest  bool
+		forbidden   bool
+		notModified bool
+	}{
+		{name: "bad request", err: &TelegramAPIError{ErrorCode: 400, Description: "invalid request"}, badRequest: true},
+		{name: "forbidden", err: &TelegramAPIError{ErrorCode: 403, Description: "forbidden"}, forbidden: true},
+		{name: "message not modified", err: &TelegramAPIError{ErrorCode: 400, Description: "Bad Request: message is not modified"}, badRequest: true, notModified: true},
+		{name: "server error", err: &TelegramAPIError{ErrorCode: 500, Description: "server error"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := isBadRequest(tt.err); got != tt.badRequest {
+				t.Errorf("isBadRequest() = %v, want %v", got, tt.badRequest)
+			}
+			if got := isForbidden(tt.err); got != tt.forbidden {
+				t.Errorf("isForbidden() = %v, want %v", got, tt.forbidden)
+			}
+			if got := isMessageNotModified(tt.err); got != tt.notModified {
+				t.Errorf("isMessageNotModified() = %v, want %v", got, tt.notModified)
+			}
+		})
+	}
+}
