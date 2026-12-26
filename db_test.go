@@ -221,7 +221,6 @@ func TestGetPostConfigCacheAndMissingDocument(t *testing.T) {
 	}
 
 	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
-	defer mt.Close()
 	mt.Run("missing post config", func(mt *mtest.T) {
 		mt.AddMockResponses(mtest.CreateCursorResponse(0, "test.settings", mtest.FirstBatch))
 		store := &Store{Settings: mt.Coll}
@@ -237,7 +236,6 @@ func TestGetPostConfigCacheAndMissingDocument(t *testing.T) {
 
 func TestGetPostConfigNormalizesLegacyAndEmptyFields(t *testing.T) {
 	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
-	defer mt.Close()
 	mt.Run("legacy post config", func(mt *mtest.T) {
 		mt.AddMockResponses(mtest.CreateCursorResponse(0, "test.settings", mtest.FirstBatch, bson.D{
 			{Key: "_id", Value: "post"},
@@ -265,7 +263,6 @@ func TestGetStartConfigCacheAndMissingDocument(t *testing.T) {
 	}
 
 	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
-	defer mt.Close()
 	mt.Run("missing start config", func(mt *mtest.T) {
 		mt.AddMockResponses(mtest.CreateCursorResponse(0, "test.settings", mtest.FirstBatch))
 		store := &Store{Settings: mt.Coll}
@@ -281,7 +278,6 @@ func TestGetStartConfigCacheAndMissingDocument(t *testing.T) {
 
 func TestFindUIStateAndBatchFindUIStates(t *testing.T) {
 	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
-	defer mt.Close()
 	mt.Run("find one state", func(mt *mtest.T) {
 		mt.AddMockResponses(mtest.CreateCursorResponse(0, "test.owner_ui", mtest.FirstBatch, bson.D{
 			{Key: "_id", Value: "home:1"},
@@ -310,7 +306,6 @@ func TestFindUIStateAndBatchFindUIStates(t *testing.T) {
 
 func TestStoreUIStateWriteHelpersAndCleanup(t *testing.T) {
 	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
-	defer mt.Close()
 	mt.Run("write and cleanup state", func(mt *mtest.T) {
 		mt.AddMockResponses(
 			mtest.CreateSuccessResponse(),
