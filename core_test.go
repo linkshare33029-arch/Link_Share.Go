@@ -63,7 +63,10 @@ func TestLoadOwnerIDsRejectsMissingAndInvalidValues(t *testing.T) {
 func TestRandomDeepCodeUsesExactLengthAndAlphabet(t *testing.T) {
 	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 	for i := 0; i < 100; i++ {
-		code := randomDeepCode(25)
+		code, err := randomDeepCode(25)
+		if err != nil {
+			t.Fatalf("randomDeepCode(25) error = %v", err)
+		}
 		if len(code) != 25 {
 			t.Fatalf("randomDeepCode(25) length = %d, want 25", len(code))
 		}
@@ -160,5 +163,13 @@ func TestInviteExpiryAndRetryPolicy(t *testing.T) {
 	}
 	if inviteRevokeMaxRetries != 3 {
 		t.Fatalf("invite revoke retries = %d, want 3 retries after the initial attempt", inviteRevokeMaxRetries)
+	}
+}
+
+func TestRandomDeepCodeRejectsInvalidLength(t *testing.T) {
+	for _, length := range []int{0, -1} {
+		if code, err := randomDeepCode(length); err == nil || code != "" {
+			t.Errorf("randomDeepCode(%d) = (%q, %v), want empty code and error", length, code, err)
+		}
 	}
 }
