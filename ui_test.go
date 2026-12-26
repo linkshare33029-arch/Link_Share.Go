@@ -373,3 +373,57 @@ func TestHomePanelRefreshAndRestoreStateRules(t *testing.T) {
 		}
 	}
 }
+
+func TestPickerReplyKeyboardUsesRequiredChatRightsAndRequestIDs(t *testing.T) {
+	keyboard, channelRequestID, groupRequestID := pickerReplyKeyboard()
+	if keyboard == nil || len(keyboard.Keyboard) != 1 || len(keyboard.Keyboard[0]) != 2 {
+		t.Fatalf("picker keyboard must contain exactly two buttons: %#v", keyboard)
+	}
+	if !keyboard.ResizeKeyboard || !keyboard.OneTimeKeyboard {
+		t.Fatal("picker keyboard must resize and be one-time")
+	}
+	channel := keyboard.Keyboard[0][0]
+	group := keyboard.Keyboard[0][1]
+	if channel.Text != "Cʜᴀɴɴᴇʟ" || group.Text != "Gʀᴏᴜᴘ" {
+		t.Fatalf("picker labels = %q, %q", channel.Text, group.Text)
+	}
+	if channel.RequestChat == nil || group.RequestChat == nil {
+		t.Fatal("both picker buttons must request a chat")
+	}
+	if channel.RequestChat.RequestID != channelRequestID || group.RequestChat.RequestID != groupRequestID ||
+		channelRequestID <= 0 || groupRequestID <= 0 || channelRequestID == groupRequestID {
+		t.Fatalf("invalid picker request IDs: channel=%d group=%d", channelRequestID, groupRequestID)
+	}
+	if !channel.RequestChat.ChatIsChannel || group.RequestChat.ChatIsChannel {
+		t.Fatal("Channel and Group buttons must request their respective chat types")
+	}
+	for _, button := range []KeyboardButton{channel, group} {
+		request := button.RequestChat
+		if request.UserAdministratorRights == nil || !request.UserAdministratorRights.CanManageChat {
+			t.Errorf("%s must require the owner to have Manage Chat", button.Text)
+		}
+		if request.BotAdministratorRights == nil || !request.BotAdministratorRights.CanInviteUsers {
+			t.Errorf("%s must require the bot to have Invite Users", button.Text)
+		}
+		if !request.RequestTitle || !request.RequestUsername {
+			t.Errorf("%s must request the chat title and username", button.Text)
+		}
+	}
+}
+
+func TestIsCurrentPickerRequestRejectsStaleAndUnknownIDs(t *testing.T) {
+	state := &UIStateDoc{ChannelRequestID: 101, GroupRequestID: 202}
+	for _, id := range []int64{101, 202} {
+		if !isCurrentPickerRequest(state, id) {
+			t.Errorf("request %d should match the active picker", id)
+		}
+	}
+	for _, id := range []int64{0, 303} {
+		if isCurrentPickerRequest(state, id) {
+			t.Errorf("request %d must not match the active picker", id)
+		}
+	}
+	if isCurrentPickerRequest(nil, 101) {
+		t.Fatal("nil picker state must reject all request IDs")
+	}
+}
