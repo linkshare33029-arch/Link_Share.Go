@@ -2159,8 +2159,13 @@ func (a *App) processChatSelection(ctx context.Context, msg *Message, chatID int
 			return
 		}
 
+		if target.ChatID == chatID {
+			a.Store.DeleteUIState(ctx, key)
+			a.restorePickerPanel(ctx, msg.From.ID, state, "This is already the current destination. No changes were made.", "")
+			return
+		}
 		now := time.Now().UTC()
-		if _, err := a.Store.Chats.UpdateOne(ctx, bson.M{"_id": target.ID}, bson.M{
+		updateResult, updateErr := a.Store.Chats.UpdateOne(ctx, bson.M{"_id": target.ID, "active": true}, bson.M{
 			"$set": bson.M{
 				"chat_id":     chatID,
 				"title":       title,
@@ -2169,11 +2174,22 @@ func (a *App) processChatSelection(ctx context.Context, msg *Message, chatID int
 				"active":      true,
 				"replaced_at": now,
 			},
-		}); err != nil {
+		})
+		if updateErr != nil || updateResult.MatchedCount != 1 {
+			if updateErr == nil {
+				updateErr = fmt.Errorf("the saved destination was changed by another operation")
+			}
 			a.Store.DeleteUIState(ctx, key)
-			a.restorePickerPanel(ctx, msg.From.ID, state, fmt.Sprintf("Could not add the chat: %s", html.EscapeString(truncateRunes(err.Error(), 300))), "")
+			a.restorePickerPanel(ctx, msg.From.ID, state, fmt.Sprintf("Could not add the chat: %s", html.EscapeString(truncateRunes(updateErr.Error(), 300))), "")
 			return
 		}
+		target.ChatID = chatID
+		target.Title = title
+		target.Username = usernamePtr
+		target.IsPrivate = isPrivate
+		target.Active = true
+		target.ReplacedAt = &now
+		a.Store.UpsertCachedChat(target)
 		linkCode = target.Code
 	} else {
 		var existing ChatDoc
@@ -2192,7 +2208,7 @@ func (a *App) processChatSelection(ctx context.Context, msg *Message, chatID int
 			a.restorePickerPanel(ctx, msg.From.ID, state, "Could not add the chat: Secure link generation failed. Please try again.", "")
 			return
 		}
-		_, err = a.Store.Chats.InsertOne(ctx, ChatDoc{
+		newChat := ChatDoc{
 			ChatID:    chatID,
 			Title:     title,
 			Code:      code,
@@ -2200,16 +2216,20 @@ func (a *App) processChatSelection(ctx context.Context, msg *Message, chatID int
 			IsPrivate: isPrivate,
 			Active:    true,
 			CreatedAt: time.Now().UTC(),
-		})
-		if err != nil {
+		}
+		insertResult, insertErr := a.Store.Chats.InsertOne(ctx, newChat)
+		if insertErr != nil {
 			a.Store.DeleteUIState(ctx, key)
-			a.restorePickerPanel(ctx, msg.From.ID, state, fmt.Sprintf("Could not add the chat: %s", html.EscapeString(truncateRunes(err.Error(), 300))), "")
+			a.restorePickerPanel(ctx, msg.From.ID, state, fmt.Sprintf("Could not add the chat: %s", html.EscapeString(truncateRunes(insertErr.Error(), 300))), "")
 			return
 		}
+		if id, ok := insertResult.InsertedID.(primitive.ObjectID); ok {
+			newChat.ID = id
+		}
+		a.Store.UpsertCachedChat(newChat)
 		linkCode = code
 	}
 
-	_ = a.Store.ReloadChatsCache(ctx)
 	a.Store.DeleteUIState(ctx, key)
 	deepLink := fmt.Sprintf("https://t.me/%s?start=%s", a.Bot.Me.Username, linkCode)
 	a.restorePickerPanel(ctx, msg.From.ID, state, "", deepLink)
