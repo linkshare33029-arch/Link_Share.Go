@@ -47,13 +47,17 @@ type Bot struct {
 	Me         *User
 }
 
+func newTelegramDialer() *net.Dialer {
+	return &net.Dialer{
+		Timeout:   10 * time.Second,
+		KeepAlive: -1, // Disable periodic TCP keepalive probes while idle.
+	}
+}
+
 func NewBot(token string) *Bot {
 	transport := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
-		DialContext: (&net.Dialer{
-			Timeout:   10 * time.Second,
-			KeepAlive: -1, // Disable periodic TCP keepalive probes while idle.
-		}).DialContext,
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           newTelegramDialer().DialContext,
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          200,
 		MaxIdleConnsPerHost:   100,
