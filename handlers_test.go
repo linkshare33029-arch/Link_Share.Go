@@ -333,3 +333,63 @@ func TestHandleStartInvalidDeepLinkSendsSafeError(t *testing.T) {
 		}
 	})
 }
+
+func TestHandleCallbackQueryKeepsPublicAboutAccessible(t *testing.T) {
+	var methods []string
+	var editedText string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		method := strings.TrimPrefix(r.URL.Path, "/")
+		methods = append(methods, method)
+		if method == "editMessageText" {
+			var payload map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&payload)
+			editedText, _ = payload["text"].(string)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"result":true}`))
+	}))
+	defer server.Close()
+
+	bot := &Bot{BaseURL: server.URL + "/", Client: server.Client(), Me: &User{FirstName: "Bot", Username: "example_bot"}}
+	app := NewApp(context.Background(), bot, &Store{}, map[int64]bool{99: true})
+	call := &CallbackQuery{
+		ID:   "about-callback",
+		From: &User{ID: 77},
+		Data: "start:about",
+		Message: &Message{
+			MessageID: 12,
+			Chat:      &Chat{ID: 77},
+		},
+	}
+	app.handleCallbackQuery(context.Background(), call)
+	if len(methods) != 2 || methods[0] != "answerCallbackQuery" || methods[1] != "editMessageText" {
+		t.Fatalf("public About callback methods = %#v", methods)
+	}
+	if !strings.Contains(editedText, "<b><u>ABOUT ME</u></b>") {
+		t.Fatalf("About callback edited unexpected text: %q", editedText)
+	}
+}
+
+func TestHandleCallbackQueryBlocksNonOwnerActions(t *testing.T) {
+	var response map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&response)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"result":true}`))
+	}))
+	defer server.Close()
+
+	app := NewApp(context.Background(), &Bot{BaseURL: server.URL + "/", Client: server.Client()}, &Store{}, map[int64]bool{99: true})
+	app.handleCallbackQuery(context.Background(), &CallbackQuery{
+		ID:   "blocked-callback",
+		From: &User{ID: 77},
+		Data: "home",
+		Message: &Message{
+			MessageID: 12,
+			Chat:      &Chat{ID: 77},
+		},
+	})
+	if response["text"] != "Not allowed" || response["show_alert"] != true {
+		t.Fatalf("non-owner callback response = %#v", response)
+	}
+}
