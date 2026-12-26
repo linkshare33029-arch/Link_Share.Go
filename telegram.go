@@ -79,6 +79,15 @@ type ResponseParameters struct {
 	RetryAfter int `json:"retry_after"`
 }
 
+type floodWaitHandlerKey struct{}
+
+func withFloodWaitHandler(ctx context.Context, handler func(method string, retryAfter int)) context.Context {
+	if handler == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, floodWaitHandlerKey{}, handler)
+}
+
 type apiResponse struct {
 	OK          bool                `json:"ok"`
 	Result      json.RawMessage     `json:"result"`
@@ -140,6 +149,9 @@ func (b *Bot) callWithClient(ctx context.Context, client *http.Client, method st
 			// this confirmed-not-processed response; never blindly repeat an
 			// operation after an ambiguous network error.
 			if apiErr.ErrorCode == 429 && apiErr.RetryAfter > 0 {
+				if handler, ok := ctx.Value(floodWaitHandlerKey{}).(func(string, int)); ok {
+					handler(method, apiErr.RetryAfter)
+				}
 				timer := time.NewTimer(time.Duration(apiErr.RetryAfter) * time.Second)
 				select {
 				case <-ctx.Done():
