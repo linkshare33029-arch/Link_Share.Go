@@ -596,13 +596,20 @@ func (a *App) syncChatFromUpdate(chat *Chat) {
 		go func(id primitive.ObjectID, t string, u *string, priv bool) {
 			ctx, cancel := context.WithTimeout(a.RootCtx, 10*time.Second)
 			defer cancel()
-			_, _ = a.Store.Chats.UpdateOne(ctx, bson.M{"_id": id}, bson.M{
+			result, err := a.Store.Chats.UpdateOne(ctx, bson.M{"_id": id}, bson.M{
 				"$set": bson.M{
 					"title":      t,
 					"username":   u,
 					"is_private": priv,
 				},
 			})
+			if err != nil {
+				log.Printf("Could not persist updated metadata for chat %d: %v", id, err)
+				return
+			}
+			if result.ModifiedCount > 0 && t != doc.Title {
+				a.refreshHomePanels(ctx)
+			}
 		}(doc.ID, title, unamePtr, livePrivate)
 	}
 }
