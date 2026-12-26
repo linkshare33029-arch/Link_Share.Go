@@ -1374,6 +1374,11 @@ func (a *App) handleCallbackQuery(ctx context.Context, call *CallbackQuery) {
 		_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "Not allowed", true)
 		return
 	}
+	pickerState := a.Store.FindUIState(ctx, fmt.Sprintf("picker:%d", call.From.ID))
+	pickerCancelled := pickerState != nil &&
+		pickerState.PanelChatID == call.Message.Chat.ID &&
+		pickerState.PanelMessageID == call.Message.MessageID &&
+		isPickerBackCallback(pickerState, data)
 	if data != "add" && !strings.HasPrefix(data, "replace:") {
 		a.closePickerSession(ctx, call.From.ID)
 	}
@@ -1404,6 +1409,21 @@ func (a *App) handleCallbackQuery(ctx context.Context, call *CallbackQuery) {
 		a.handleCfgDefault(ctx, call)
 	case data == "cfg:media" || data == "cfg:caption" || data == "cfg:button":
 		a.handleCfgPrompt(ctx, call, strings.TrimPrefix(data, "cfg:"))
+	}
+
+	if pickerCancelled {
+		promptText := "<i>✨ Chat selection cancelled.</i>"
+		if pickerState.Action == "replace" {
+			promptText = "<i>✨ Chat replacement cancelled.</i>"
+		}
+		if prompt, err := a.Bot.SendMessage(ctx, SendMessageParams{
+			ChatID: call.Message.Chat.ID,
+			Text:   promptText,
+		}); err == nil && prompt != nil {
+			a.trackOwnerPrompt(ctx, call.From.ID, call.Message.Chat.ID, prompt.MessageID)
+		} else if err != nil {
+			log.Printf("Could not send chat picker cancellation prompt: %v", err)
+		}
 	}
 }
 
