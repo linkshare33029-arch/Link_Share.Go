@@ -1,0 +1,151 @@
+package main
+
+import (
+	"strings"
+	"testing"
+)
+
+func clearOwnerEnv(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{
+		"OWNER_ID", "OWNER_IDS",
+		"OWNER_ID_1", "OWNER_ID_2", "OWNER_ID_3",
+	} {
+		t.Setenv(name, "")
+	}
+}
+
+func TestLoadOwnerIDsCombinesAndDeduplicatesValues(t *testing.T) {
+	clearOwnerEnv(t)
+	t.Setenv("OWNER_ID", "101, 202")
+	t.Setenv("OWNER_IDS", "202, 303")
+	t.Setenv("OWNER_ID_2", "404")
+
+	got, err := loadOwnerIDs()
+	if err != nil {
+		t.Fatalf("loadOwnerIDs() error = %v", err)
+	}
+	for _, id := range []int64{101, 202, 303, 404} {
+		if !got[id] {
+			t.Errorf("owner ID %d missing from result: %#v", id, got)
+		}
+	}
+	if len(got) != 4 {
+		t.Fatalf("got %d owners, want 4: %#v", len(got), got)
+	}
+}
+
+func TestLoadOwnerIDsRejectsMissingAndInvalidValues(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+	}{
+		{name: "missing", value: ""},
+		{name: "not numeric", value: "owner"},
+		{name: "zero", value: "0"},
+		{name: "negative", value: "-12"},
+		{name: "overflow", value: "9223372036854775808"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			clearOwnerEnv(t)
+			if tt.name != "missing" {
+				t.Setenv("OWNER_IDS", tt.value)
+			}
+			if _, err := loadOwnerIDs(); err == nil {
+				t.Fatalf("loadOwnerIDs() unexpectedly accepted %q", tt.value)
+			}
+		})
+	}
+}
+
+func TestRandomDeepCodeUsesExactLengthAndAlphabet(t *testing.T) {
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+	for i := 0; i < 100; i++ {
+		code := randomDeepCode(25)
+		if len(code) != 25 {
+			t.Fatalf("randomDeepCode(25) length = %d, want 25", len(code))
+		}
+		for _, char := range code {
+			if !strings.ContainsRune(alphabet, char) {
+				t.Fatalf("randomDeepCode returned unsupported character %q in %q", char, code)
+			}
+		}
+	}
+}
+
+func TestParseCommand(t *testing.T) {
+	tests := []struct {
+		name    string
+		input   string
+		command string
+		arg     string
+		ok      bool
+	}{
+		{name: "plain command", input: "/owner", command: "/owner", ok: true},
+		{name: "bot addressed command", input: "/ADMIN@ExampleBot", command: "/admin", ok: true},
+		{name: "command with argument", input: "  /start code123  ", command: "/start", arg: "code123", ok: true},
+		{name: "not a command", input: "hello", ok: false},
+		{name: "empty", input: "", ok: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			command, arg, ok := parseCommand(tt.input)
+			if command != tt.command || arg != tt.arg || ok != tt.ok {
+				t.Fatalf("parseCommand(%q) = (%q, %q, %v), want (%q, %q, %v)",
+					tt.input, command, arg, ok, tt.command, tt.arg, tt.ok)
+			}
+		})
+	}
+}
+
+func TestStartTextEscapesAndReplacesTemplateValues(t *testing.T) {
+	cfg := StartConfig{Text: "Hello {user_name}, welcome to {bot_mention}."}
+	bot := &User{ID: 1, FirstName: "Bot", Username: "example_bot"}
+	user := &User{ID: 42, FirstName: "<User>"}
+
+	got := renderStartText(cfg, bot, user)
+	for _, want := range []string{
+		"Hello &lt;User&gt;",
+		"<a href=\"https://t.me/example_bot\">Bot</a>",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("renderStartText() = %q, missing %q", got, want)
+		}
+	}
+	if strings.Contains(got, "<User>") {
+		t.Fatalf("renderStartText() did not escape user-provided HTML: %q", got)
+	}
+}
+
+func TestHTTPURLValidation(t *testing.T) {
+	tests := []struct {
+		input string
+		want  bool
+	}{
+		{input: "https://example.com/path", want: true},
+		{input: "http://example.com", want: true},
+		{input: " https://example.com ", want: true},
+		{input: "javascript:alert(1)", want: false},
+		{input: "ftp://example.com", want: false},
+		{input: "https:///missing-host", want: false},
+		{input: "https://user:pass@example.com", want: false},
+		{input: "not a URL", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.input, func(t *testing.T) {
+			if got := isValidHTTPURL(tt.input); got != tt.want {
+				t.Fatalf("isValidHTTPURL(%q) = %v, want %v", tt.input, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestTelegramTextLengthCountsUTF16Units(t *testing.T) {
+	if got := telegramTextLength("A😀"); got != 3 {
+		t.Fatalf("telegramTextLength() = %d, want 3 UTF-16 units", got)
+	}
+	if got := telegramHTMLLength("<b>A😀</b>"); got != 3 {
+		t.Fatalf("telegramHTMLLength() = %d, want 3 UTF-16 units", got)
+	}
+}
