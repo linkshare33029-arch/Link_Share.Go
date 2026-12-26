@@ -2392,16 +2392,20 @@ func (a *App) handleOwnerInput(ctx context.Context, msg *Message) {
 			_ = a.Bot.DeleteMessage(ctx, bState.ChatID, bState.PromptMessageID)
 		}
 		if err := a.startBroadcastTask(ctx, &msgCopy, bState.ChatID, msg.From.ID, bState.Pin); err != nil {
-			_, _ = a.Bot.SendMessage(ctx, SendMessageParams{
+			if sent, sendErr := a.Bot.SendMessage(ctx, SendMessageParams{
 				ChatID: bState.ChatID,
 				Text:   "<i>Could not start the broadcast task. Please try again.</i>",
-			})
+			}); sendErr == nil && sent != nil {
+				a.trackOwnerPrompt(ctx, msg.From.ID, bState.ChatID, sent.MessageID)
+			}
 			return
 		}
-		_, _ = a.Bot.SendMessage(ctx, SendMessageParams{
+		if sent, sendErr := a.Bot.SendMessage(ctx, SendMessageParams{
 			ChatID: bState.ChatID,
 			Text:   "<i>✨ Broadcast started successfully.</i>",
-		})
+		}); sendErr == nil && sent != nil {
+			a.trackOwnerPrompt(ctx, msg.From.ID, bState.ChatID, sent.MessageID)
+		}
 		// Keep the source message intact: CopyMessage requires the original
 		// Telegram message ID to remain available while the task is running.
 		return
