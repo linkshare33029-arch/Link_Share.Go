@@ -88,11 +88,11 @@ func TestPanelBodiesMeetMinimumMeaningfulLength(t *testing.T) {
 	}
 }
 
-func TestChatDetailBackUsesExactParent(t *testing.T) {
-	keyboard := detailKeyboard("code123", "allsettings:chats")
+func TestChatDetailBackReturnsToImmediateChatListParent(t *testing.T) {
+	keyboard := detailKeyboard("code123", "home")
 	last := keyboard.InlineKeyboard[len(keyboard.InlineKeyboard)-1][0]
-	if last.CallbackData != "allsettings:chats" {
-		t.Fatalf("detail Back callback = %q, want exact parent", last.CallbackData)
+	if last.CallbackData != "home" {
+		t.Fatalf("detail Back callback = %q, want immediate parent home", last.CallbackData)
 	}
 }
 
