@@ -1871,9 +1871,6 @@ func (a *App) handleReplaceMenu(ctx context.Context, call *CallbackQuery, code s
 	}
 	panelBack := "chat:" + code
 	parentBack := "home"
-	if homeState != nil && homeState.BackCallback != "" {
-		parentBack = homeState.BackCallback
-	}
 	if !a.editPanel(
 		ctx,
 		call.Message,
@@ -2326,9 +2323,6 @@ func (a *App) handleChatDetail(ctx context.Context, call *CallbackQuery, code st
 	deepLink := fmt.Sprintf("https://t.me/%s?start=%s", a.Bot.Me.Username, code)
 	homeState := a.Store.FindUIState(ctx, fmt.Sprintf("home:%d", call.Message.Chat.ID))
 	backCallback := "home"
-	if homeState != nil && homeState.BackCallback != "" {
-		backCallback = homeState.BackCallback
-	}
 	_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "", false)
 	if a.editPanel(ctx, call.Message, chatDetailBody(item, deepLink), detailKeyboard(code, backCallback)) {
 		a.clearOwnerPrompt(ctx, call.From.ID)
