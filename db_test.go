@@ -325,3 +325,27 @@ func TestStoreUIStateWriteHelpersAndCleanup(t *testing.T) {
 		}
 	})
 }
+
+func TestBSONToPlainHandlesNativeMapsAndSlices(t *testing.T) {
+	input := map[string]any{
+		"nested": map[string]any{
+			"values": []any{int64(7), bson.M{"enabled": true}},
+		},
+		"scalar": "unchanged",
+	}
+	got, ok := bsonToPlain(input).(map[string]any)
+	if !ok {
+		t.Fatalf("bsonToPlain() returned %T, want map[string]any", bsonToPlain(input))
+	}
+	nested := got["nested"].(map[string]any)
+	values := nested["values"].([]any)
+	if values[0] != int64(7) || values[1].(map[string]any)["enabled"] != true {
+		t.Fatalf("native nested values were not preserved: %#v", values)
+	}
+	if got["scalar"] != "unchanged" {
+		t.Fatalf("scalar = %#v, want unchanged", got["scalar"])
+	}
+	if got := bsonToPlain("plain"); got != "plain" {
+		t.Fatalf("scalar fallback = %#v, want plain", got)
+	}
+}
