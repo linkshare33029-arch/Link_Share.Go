@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -263,7 +264,7 @@ func TestFloodWaitHandlerContext(t *testing.T) {
 	if got := withFloodWaitHandler(base, nil); got != base {
 		t.Fatal("nil FloodWait handler should preserve the original context")
 	}
-	handler := func(string, int, time.Time) {}
+	handler := func(string, int, time.Time) error { return nil }
 	ctx := withFloodWaitHandler(base, handler)
 	got, ok := ctx.Value(floodWaitHandlerKey{}).(func(string, int, time.Time))
 	if !ok || got == nil {
@@ -279,5 +280,32 @@ func TestUserFullNameHandlesNilAndLastName(t *testing.T) {
 	user := &User{FirstName: "Ada", LastName: "Lovelace"}
 	if got := user.FullName(); got != "Ada Lovelace" {
 		t.Fatalf("FullName() = %q, want Ada Lovelace", got)
+	}
+}
+
+func TestTelegramCallStopsWhenFloodWaitCheckpointCannotBePersisted(t *testing.T) {
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok": false, "error_code": 429, "description": "Too Many Requests",
+			"parameters": map[string]any{"retry_after": 1},
+		})
+	}))
+	defer server.Close()
+
+	checkpointErr := errors.New("database unavailable")
+	bot := &Bot{BaseURL: server.URL + "/", Client: server.Client()}
+	ctx := withFloodWaitHandler(context.Background(), func(string, int, time.Time) error {
+		return checkpointErr
+	})
+	err := bot.call(ctx, "copyMessage", map[string]any{"chat_id": 1}, nil)
+	if !errors.Is(err, checkpointErr) {
+		t.Fatalf("call error = %v, want checkpoint error %v", err, checkpointErr)
+	}
+	if got := attempts.Load(); got != 1 {
+		t.Fatalf("request attempts = %d, want 1 when checkpoint persistence fails", got)
 	}
 }
