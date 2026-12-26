@@ -148,7 +148,7 @@ func main() {
 	defer stop()
 
 	bot := NewBot(botToken)
-	startupCtx, cancelStartup := context.WithTimeout(rootCtx, 30*time.Second)
+	startupCtx, cancelStartup := context.WithCancel(rootCtx)
 	me, err := bot.GetMe(startupCtx)
 	if err != nil {
 		cancelStartup()
@@ -285,7 +285,7 @@ func main() {
 		}
 	}()
 
-	whCtx, whCancel := context.WithTimeout(rootCtx, 15*time.Second)
+	whCtx, whCancel := context.WithCancel(rootCtx)
 	webhookURL := publicURL + webhookPath
 	if err := bot.SetWebhook(whCtx, webhookURL, webhookSecret, allowedUpdates, false); err != nil {
 		whCancel()
