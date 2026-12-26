@@ -1212,7 +1212,10 @@ func (a *App) handleSetCommand(ctx context.Context, msg *Message) {
 	if err != nil {
 		return
 	}
-	a.Store.UpsertUIState(ctx, fmt.Sprintf("settings:%d", chatID), bson.M{"message_id": sent.MessageID})
+	a.Store.UpsertUIState(ctx, fmt.Sprintf("settings:%d", chatID), bson.M{
+		"message_id":   sent.MessageID,
+		"settings_root": false,
+	})
 	a.cancelBroadcast(ctx, ownerID, chatID)
 	a.finishOwnerCommandAfterResponse(ctx, msg, cleanup, ownerMessageRef{ChatID: chatID, MessageID: sent.MessageID})
 }
