@@ -644,8 +644,9 @@ func (s *Store) AddUIStatePrompt(ctx context.Context, id string, messageID int64
 func (s *Store) TrackUIStatePrompt(ctx context.Context, id string, chatID, messageID int64) {
 	_, _ = s.UIState.UpdateOne(ctx, bson.M{"_id": id}, bson.M{
 		"$setOnInsert": bson.M{
-			"action":        "command_result",
-			"panel_chat_id": chatID,
+			"action":            "command_result",
+			"panel_chat_id":     chatID,
+			"prompt_message_id": messageID,
 		},
 		"$addToSet": bson.M{"extra_prompt_message_ids": messageID},
 	}, options.Update().SetUpsert(true))
