@@ -450,6 +450,38 @@ func (s *Store) ReloadChatsCache(ctx context.Context) error {
 	return nil
 }
 
+func (s *Store) UpsertCachedChat(item ChatDoc) {
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	if s.chatsByCode == nil {
+		s.chatsByCode = make(map[string]ChatDoc)
+	}
+	if s.chatsByChatID == nil {
+		s.chatsByChatID = make(map[int64]ChatDoc)
+	}
+
+	if existing, ok := s.chatsByCode[item.Code]; ok {
+		delete(s.chatsByChatID, existing.ChatID)
+	}
+	if existing, ok := s.chatsByChatID[item.ChatID]; ok {
+		delete(s.chatsByCode, existing.Code)
+	}
+
+	updated := false
+	for i := range s.chatsOrdered {
+		if s.chatsOrdered[i].Code == item.Code || s.chatsOrdered[i].ChatID == item.ChatID {
+			s.chatsOrdered[i] = item
+			updated = true
+			break
+		}
+	}
+	if !updated {
+		s.chatsOrdered = append(s.chatsOrdered, item)
+	}
+	s.chatsByCode[item.Code] = item
+	s.chatsByChatID[item.ChatID] = item
+}
+
 func (s *Store) GetChatByCodeCached(code string) (ChatDoc, bool) {
 	s.cacheMu.RLock()
 	doc, ok := s.chatsByCode[code]
