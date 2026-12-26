@@ -842,6 +842,9 @@ func (a *App) snapshotOwnerUI(ctx context.Context, chatID, ownerID int64) *owner
 			cleanup.HasPicker = state.PromptMessageID != 0
 			addPanel(ownerMessageRef{ChatID: state.PanelChatID, MessageID: state.PanelMessageID})
 			addPrompt(ownerMessageRef{ChatID: state.PanelChatID, MessageID: state.PromptMessageID})
+			for _, messageID := range state.ExtraPromptMessageIDs {
+				addPrompt(ownerMessageRef{ChatID: state.PanelChatID, MessageID: messageID})
+			}
 		case 4:
 			addPrompt(ownerMessageRef{ChatID: state.PanelChatID, MessageID: state.PromptMessageID})
 		}
@@ -1693,6 +1696,7 @@ func (a *App) handleAddMenu(ctx context.Context, call *CallbackQuery) {
 		"panel_message_id":  call.Message.MessageID,
 		"home_page":         homePage,
 		"back_callback":     parentBack,
+		"extra_prompt_message_ids": []int64{},
 	})
 }
 
@@ -1737,6 +1741,7 @@ func (a *App) handleReplaceMenu(ctx context.Context, call *CallbackQuery, code s
 		"panel_message_id":  call.Message.MessageID,
 		"home_page":         homePage,
 		"back_callback":     parentBack,
+		"extra_prompt_message_ids": []int64{},
 	})
 }
 
@@ -1770,6 +1775,11 @@ func (a *App) closePickerSession(ctx context.Context, ownerID int64) {
 	if state.PromptMessageID != 0 && state.PanelChatID != 0 {
 		_ = a.Bot.DeleteMessage(ctx, state.PanelChatID, state.PromptMessageID)
 	}
+	for _, messageID := range state.ExtraPromptMessageIDs {
+		if messageID != 0 && state.PanelChatID != 0 {
+			_ = a.Bot.DeleteMessage(ctx, state.PanelChatID, messageID)
+		}
+	}
 	if state.PanelChatID != 0 {
 		a.closeReplyKeyboard(ctx, state.PanelChatID)
 	}
@@ -1781,6 +1791,11 @@ func (a *App) restorePickerPanel(ctx context.Context, state *UIStateDoc, notice 
 	}
 	if state.PromptMessageID != 0 {
 		_ = a.Bot.DeleteMessage(ctx, state.PanelChatID, state.PromptMessageID)
+	}
+	for _, messageID := range state.ExtraPromptMessageIDs {
+		if messageID != 0 {
+			_ = a.Bot.DeleteMessage(ctx, state.PanelChatID, messageID)
+		}
 	}
 	a.closeReplyKeyboard(ctx, state.PanelChatID)
 
@@ -1877,10 +1892,13 @@ func (a *App) handlePickerText(ctx context.Context, msg *Message) bool {
 	chatID, username, err := chatPickerTarget(msg)
 	if err != nil {
 		_ = a.Bot.DeleteMessage(ctx, msg.Chat.ID, msg.MessageID)
-		_, _ = a.Bot.SendMessage(ctx, SendMessageParams{
+		prompt, sendErr := a.Bot.SendMessage(ctx, SendMessageParams{
 			ChatID: state.PanelChatID,
 			Text:   "<i>Please send a forwarded chat, public Telegram chat link, @username, or chat ID.</i>",
 		})
+		if sendErr == nil && prompt != nil {
+			a.Store.AddUIStatePrompt(ctx, fmt.Sprintf("picker:%d", msg.From.ID), prompt.MessageID)
+		}
 		return true
 	}
 	a.processChatSelection(ctx, msg, chatID, "", "", username)
