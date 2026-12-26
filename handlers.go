@@ -1727,6 +1727,7 @@ func pickerReplyKeyboard() *ReplyKeyboardMarkup {
 }
 
 func (a *App) handleAddMenu(ctx context.Context, call *CallbackQuery) {
+	a.closePickerSession(ctx, call.From.ID)
 	if err := a.Bot.AnswerCallbackQuery(ctx, call.ID, "", false); err != nil {
 		lower := strings.ToLower(err.Error())
 		if !strings.Contains(lower, "query is too old") && !strings.Contains(lower, "query id is invalid") {
@@ -1775,6 +1776,7 @@ func (a *App) handleAddMenu(ctx context.Context, call *CallbackQuery) {
 }
 
 func (a *App) handleReplaceMenu(ctx context.Context, call *CallbackQuery, code string) {
+	a.closePickerSession(ctx, call.From.ID)
 	if _, ok := a.Store.GetChatByCodeCached(code); !ok {
 		_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "Chat not found", true)
 		return
@@ -1840,6 +1842,9 @@ func (a *App) closeReplyKeyboard(ctx context.Context, chatID int64) {
 }
 
 func (a *App) closePickerSession(ctx context.Context, ownerID int64) {
+	a.pickerMu.Lock()
+	defer a.pickerMu.Unlock()
+
 	key := fmt.Sprintf("picker:%d", ownerID)
 	state := a.Store.FindUIState(ctx, key)
 	if state == nil {
