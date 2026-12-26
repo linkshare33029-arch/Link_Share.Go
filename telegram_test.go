@@ -266,7 +266,7 @@ func TestFloodWaitHandlerContext(t *testing.T) {
 	}
 	handler := func(string, int, time.Time) error { return nil }
 	ctx := withFloodWaitHandler(base, handler)
-	got, ok := ctx.Value(floodWaitHandlerKey{}).(func(string, int, time.Time))
+	got, ok := ctx.Value(floodWaitHandlerKey{}).(func(string, int, time.Time) error)
 	if !ok || got == nil {
 		t.Fatal("FloodWait handler was not attached to the context")
 	}
