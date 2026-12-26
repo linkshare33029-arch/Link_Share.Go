@@ -1618,8 +1618,9 @@ func (a *App) handleStartCfgCallback(ctx context.Context, call *CallbackQuery, a
 			"action":            promptAction,
 			"panel_chat_id":     call.Message.Chat.ID,
 			"panel_message_id":  call.Message.MessageID,
-			"prompt_message_id": prompt.MessageID,
-			"updated_at":        now,
+			"prompt_message_id":        prompt.MessageID,
+			"extra_prompt_message_ids": []int64{},
+			"updated_at":               now,
 		})
 		a.deletePromptMessages(ctx, oldPrompt)
 	}
@@ -2258,8 +2259,9 @@ func (a *App) handleCfgPrompt(ctx context.Context, call *CallbackQuery, action s
 			"action":            action,
 			"panel_chat_id":     call.Message.Chat.ID,
 			"panel_message_id":  call.Message.MessageID,
-			"prompt_message_id": prompt.MessageID,
-			"updated_at":        now,
+			"prompt_message_id":        prompt.MessageID,
+			"extra_prompt_message_ids": []int64{},
+			"updated_at":               now,
 		})
 		a.deletePromptMessages(ctx, oldPrompt)
 	}
@@ -2335,7 +2337,10 @@ func (a *App) handleOwnerInput(ctx context.Context, msg *Message) {
 		})
 		if err == nil {
 			a.deletePromptMessages(ctx, pending)
-			a.Store.UpsertUIState(ctx, pKey, bson.M{"prompt_message_id": retry.MessageID})
+			a.Store.UpsertUIState(ctx, pKey, bson.M{
+				"prompt_message_id":        retry.MessageID,
+				"extra_prompt_message_ids": []int64{},
+			})
 		}
 	}
 
@@ -2360,7 +2365,8 @@ func (a *App) handleOwnerInput(ctx context.Context, msg *Message) {
 			a.Store.UpsertUIState(ctx, pKey, bson.M{
 				"button_text":       textVal,
 				"action":            "start_button_url_" + idx,
-				"prompt_message_id": nextPrompt.MessageID,
+				"prompt_message_id":        nextPrompt.MessageID,
+				"extra_prompt_message_ids": []int64{},
 			})
 			_ = a.Bot.DeleteMessage(ctx, msg.Chat.ID, msg.MessageID)
 		}
