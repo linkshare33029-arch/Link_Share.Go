@@ -211,6 +211,7 @@ type UIStateDoc struct {
 	PanelChatID     int64      `bson:"panel_chat_id,omitempty"`
 	PanelMessageID  int64      `bson:"panel_message_id,omitempty"`
 	PromptMessageID int64      `bson:"prompt_message_id,omitempty"`
+	ExtraPromptMessageIDs []int64 `bson:"extra_prompt_message_ids,omitempty"`
 	HomePage        int        `bson:"home_page,omitempty"`
 	ButtonText      string     `bson:"button_text,omitempty"`
 	ChatID          int64      `bson:"chat_id,omitempty"`
@@ -595,6 +596,13 @@ func (s *Store) FindUIStates(ctx context.Context, ids []string) map[string]*UISt
 		states[doc.ID] = &doc
 	}
 	return states
+}
+
+
+func (s *Store) AddUIStatePrompt(ctx context.Context, id string, messageID int64) {
+	_, _ = s.UIState.UpdateOne(ctx, bson.M{"_id": id}, bson.M{
+		"$addToSet": bson.M{"extra_prompt_message_ids": messageID},
+	})
 }
 
 func (s *Store) UpsertUIState(ctx context.Context, id string, set bson.M) {
