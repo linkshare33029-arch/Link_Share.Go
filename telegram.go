@@ -419,6 +419,10 @@ func (b *Bot) GetUpdates(ctx context.Context, offset int64, timeout int, allowed
 	return updates, err
 }
 
+type ReplyParameters struct {
+	MessageID int64 `json:"message_id"`
+}
+
 type SendMessageParams struct {
 	ChatID             int64               `json:"chat_id"`
 	Text               string              `json:"text"`
@@ -426,6 +430,7 @@ type SendMessageParams struct {
 	Entities           []json.RawMessage   `json:"entities,omitempty"`
 	LinkPreviewOptions *LinkPreviewOptions `json:"link_preview_options,omitempty"`
 	ProtectContent     bool                `json:"protect_content,omitempty"`
+	ReplyParameters    *ReplyParameters    `json:"reply_parameters,omitempty"`
 	ReplyMarkup        any                 `json:"reply_markup,omitempty"`
 }
 
@@ -448,6 +453,7 @@ type SendMediaParams struct {
 	ParseMode       string            `json:"parse_mode,omitempty"`
 	CaptionEntities []json.RawMessage `json:"caption_entities,omitempty"`
 	ProtectContent  bool              `json:"protect_content,omitempty"`
+	ReplyParameters *ReplyParameters  `json:"reply_parameters,omitempty"`
 	ReplyMarkup     any               `json:"reply_markup,omitempty"`
 }
 
