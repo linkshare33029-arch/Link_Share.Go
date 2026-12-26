@@ -825,20 +825,33 @@ func (a *App) handleChatMember(ctx context.Context, upd *ChatMemberUpdated) {
 
 // --- Owner UI Panel Helpers ---
 
+func (a *App) deletePromptMessages(ctx context.Context, pending *UIStateDoc) {
+	if pending == nil || pending.PanelChatID == 0 {
+		return
+	}
+	seen := make(map[int64]struct{}, 1+len(pending.ExtraPromptMessageIDs))
+	messageIDs := make([]int64, 0, 1+len(pending.ExtraPromptMessageIDs))
+	if pending.PromptMessageID != 0 {
+		messageIDs = append(messageIDs, pending.PromptMessageID)
+	}
+	messageIDs = append(messageIDs, pending.ExtraPromptMessageIDs...)
+	for _, messageID := range messageIDs {
+		if messageID == 0 {
+			continue
+		}
+		if _, exists := seen[messageID]; exists {
+			continue
+		}
+		seen[messageID] = struct{}{}
+		_ = a.Bot.DeleteMessage(ctx, pending.PanelChatID, messageID)
+	}
+}
+
 func (a *App) clearOwnerPrompt(ctx context.Context, ownerID int64) {
 	key := fmt.Sprintf("prompt:%d", ownerID)
 	pending := a.Store.FindUIState(ctx, key)
 	a.Store.DeleteUIState(ctx, key)
-	if pending != nil {
-		if pending.PromptMessageID != 0 && pending.PanelChatID != 0 {
-			_ = a.Bot.DeleteMessage(ctx, pending.PanelChatID, pending.PromptMessageID)
-		}
-		for _, messageID := range pending.ExtraPromptMessageIDs {
-			if messageID != 0 && pending.PanelChatID != 0 {
-				_ = a.Bot.DeleteMessage(ctx, pending.PanelChatID, messageID)
-			}
-		}
-	}
+	a.deletePromptMessages(ctx, pending)
 }
 
 type ownerMessageRef struct {
@@ -1608,9 +1621,7 @@ func (a *App) handleStartCfgCallback(ctx context.Context, call *CallbackQuery, a
 			"prompt_message_id": prompt.MessageID,
 			"updated_at":        now,
 		})
-		if oldPrompt != nil && oldPrompt.PromptMessageID != 0 {
-			_ = a.Bot.DeleteMessage(ctx, oldPrompt.PanelChatID, oldPrompt.PromptMessageID)
-		}
+		a.deletePromptMessages(ctx, oldPrompt)
 	}
 	_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "", false)
 }
@@ -2250,9 +2261,7 @@ func (a *App) handleCfgPrompt(ctx context.Context, call *CallbackQuery, action s
 			"prompt_message_id": prompt.MessageID,
 			"updated_at":        now,
 		})
-		if oldPrompt != nil && oldPrompt.PromptMessageID != 0 {
-			_ = a.Bot.DeleteMessage(ctx, oldPrompt.PanelChatID, oldPrompt.PromptMessageID)
-		}
+		a.deletePromptMessages(ctx, oldPrompt)
 	}
 }
 
@@ -2325,10 +2334,8 @@ func (a *App) handleOwnerInput(ctx context.Context, msg *Message) {
 			},
 		})
 		if err == nil {
+			a.deletePromptMessages(ctx, pending)
 			a.Store.UpsertUIState(ctx, pKey, bson.M{"prompt_message_id": retry.MessageID})
-			if pending.PromptMessageID != 0 && pending.PromptMessageID != retry.MessageID {
-				_ = a.Bot.DeleteMessage(ctx, pending.PanelChatID, pending.PromptMessageID)
-			}
 		}
 	}
 
@@ -2349,14 +2356,12 @@ func (a *App) handleOwnerInput(ctx context.Context, msg *Message) {
 			},
 		})
 		if err == nil {
+			a.deletePromptMessages(ctx, pending)
 			a.Store.UpsertUIState(ctx, pKey, bson.M{
 				"button_text":       textVal,
 				"action":            "start_button_url_" + idx,
 				"prompt_message_id": nextPrompt.MessageID,
 			})
-			if pending.PromptMessageID != 0 {
-				_ = a.Bot.DeleteMessage(ctx, pending.PanelChatID, pending.PromptMessageID)
-			}
 			_ = a.Bot.DeleteMessage(ctx, msg.Chat.ID, msg.MessageID)
 		}
 		return
