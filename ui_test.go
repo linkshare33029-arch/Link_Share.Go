@@ -68,7 +68,6 @@ func TestPanelBodyHeadingAndItalicBody(t *testing.T) {
 	}
 }
 
-
 func TestPanelBodiesMeetMinimumMeaningfulLength(t *testing.T) {
 	bot := &User{ID: 7, FirstName: "Nino", Username: "nino"}
 	cfg := StartConfig{}
