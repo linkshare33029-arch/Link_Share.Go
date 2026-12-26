@@ -96,7 +96,7 @@ func (a *App) handleUpdate(u Update) {
 		}
 	}()
 
-	ctx, cancel := context.WithTimeout(a.RootCtx, 45*time.Second)
+	ctx, cancel := context.WithCancel(a.RootCtx)
 	defer cancel()
 
 	// Track private chat users with 0ms hot-path latency.
@@ -154,6 +154,8 @@ func (a *App) handleMessage(ctx context.Context, msg *Message) {
 			a.handleAllSettingsCommand(ctx, msg)
 		case "/commands":
 			a.handleCommandsCommand(ctx, msg)
+		case "/cancel":
+			a.handleCancelCommand(ctx, msg)
 		case "/set":
 			a.handleSetCommand(ctx, msg)
 		case "/setstart":
@@ -1241,6 +1243,30 @@ func (a *App) beginBroadcast(ctx context.Context, msg *Message, pin bool) {
 	a.finishOwnerCommandAfterResponse(ctx, msg, cleanup, ownerMessageRef{})
 }
 
+func (a *App) handleCancelCommand(ctx context.Context, msg *Message) {
+	if msg == nil || msg.From == nil || msg.Chat == nil || !a.isOwner(msg.From.ID) {
+		return
+	}
+	ownerID, chatID := msg.From.ID, msg.Chat.ID
+	cleanup := a.snapshotOwnerUI(ctx, chatID, ownerID)
+	cancelled := a.cancelBroadcast(ctx, ownerID, chatID)
+
+	text := "<i>No active broadcast task is running.</i>"
+	if cancelled {
+		text = "<i>✨ Broadcast task cancelled. It will not resume automatically.</i>"
+	}
+	sent, err := a.Bot.SendMessage(ctx, SendMessageParams{
+		ChatID: chatID,
+		Text:   text,
+	})
+	if err != nil {
+		return
+	}
+	a.finishOwnerCommandAfterResponse(ctx, msg, cleanup, ownerMessageRef{
+		ChatID: chatID, MessageID: sent.MessageID,
+	})
+}
+
 func (a *App) handleAllSettingsCommand(ctx context.Context, msg *Message) {
 	if msg.From == nil || !a.isOwner(msg.From.ID) || msg.Chat == nil {
 		return
@@ -2265,6 +2291,7 @@ func (a *App) handleOwnerInput(ctx context.Context, msg *Message) {
 		if cancel, ok := a.broadcastCancels[msg.From.ID]; ok {
 			cancel()
 			delete(a.broadcastCancels, msg.From.ID)
+			delete(a.broadcastContexts, msg.From.ID)
 		}
 		a.broadcastMu.Unlock()
 		a.Store.DeleteUIState(ctx, bKey)
@@ -2272,12 +2299,8 @@ func (a *App) handleOwnerInput(ctx context.Context, msg *Message) {
 			_ = a.Bot.DeleteMessage(ctx, bState.ChatID, bState.PromptMessageID)
 		}
 		msgCopy := *msg
-		go func() {
-			a.runBroadcast(&msgCopy, bState.ChatID, bState.Pin)
-			delCtx, cancel := context.WithTimeout(a.RootCtx, 10*time.Second)
-			defer cancel()
-			_ = a.Bot.DeleteMessage(delCtx, msgCopy.Chat.ID, msgCopy.MessageID)
-		}()
+		a.startBroadcastTask(&msgCopy, bState.ChatID, msg.From.ID, bState.Pin)
+		_ = a.Bot.DeleteMessage(ctx, msg.Chat.ID, msg.MessageID)
 		return
 	}
 
