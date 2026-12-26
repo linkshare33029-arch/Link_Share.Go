@@ -714,12 +714,12 @@ func (a *App) expireOneLink(taskCtx context.Context, key string, rec IssuedLink)
 		title = strconv.FormatInt(rec.ChatID, 10)
 	}
 	details := fmt.Sprintf(
-		"⚠️ <b>INVITE REVOKE FAILED</b>\n\n"+
+		"<i>⚠️ <b>INVITE REVOKE FAILED</b>\n\n"+
 			"<b>Chat:</b> %s\n"+
 			"<b>Chat ID:</b> <code>%d</code>\n"+
 			"<b>Invite:</b> <code>%s</code>\n"+
 			"<b>Error:</b> <code>%s</code>\n"+
-			"<b>Attempts:</b> 1 initial + 3 retries",
+			"<b>Attempts:</b> 1 initial + 3 retries</i>",
 		html.EscapeString(title),
 		rec.ChatID,
 		html.EscapeString(rec.InviteLink),
