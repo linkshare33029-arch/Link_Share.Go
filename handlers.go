@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"crypto/rand"
-	"errors"
 	"fmt"
 	"html"
 	"log"
@@ -1044,233 +1043,6 @@ func (a *App) refreshHomePanels(ctx context.Context) {
 
 // --- Broadcast ---
 
-func (a *App) cancelBroadcast(ctx context.Context, ownerID, chatID int64) bool {
-	a.broadcastMu.Lock()
-	_, hadActiveTask := a.broadcastCancels[ownerID]
-	if cancel, ok := a.broadcastCancels[ownerID]; ok {
-		cancel()
-		delete(a.broadcastCancels, ownerID)
-		delete(a.broadcastContexts, ownerID)
-	}
-	a.broadcastMu.Unlock()
-
-	key := fmt.Sprintf("broadcast:%d", ownerID)
-	state := a.Store.FindUIState(ctx, key)
-	a.Store.DeleteUIState(ctx, key)
-	if state != nil && state.PromptMessageID != 0 {
-		targetChat := state.ChatID
-		if targetChat == 0 {
-			targetChat = chatID
-		}
-		if targetChat != 0 {
-			_ = a.Bot.DeleteMessage(ctx, targetChat, state.PromptMessageID)
-		}
-	}
-	return hadActiveTask || state != nil
-}
-
-func (a *App) startBroadcastTask(sourceMsg *Message, chatID, ownerID int64, pin bool) {
-	if sourceMsg == nil || sourceMsg.Chat == nil {
-		return
-	}
-	taskCtx, cancel := context.WithCancel(a.RootCtx)
-	a.broadcastMu.Lock()
-	if oldCancel, ok := a.broadcastCancels[ownerID]; ok {
-		oldCancel()
-	}
-	a.broadcastCancels[ownerID] = cancel
-	a.broadcastContexts[ownerID] = taskCtx
-	a.broadcastMu.Unlock()
-	go a.runBroadcast(taskCtx, sourceMsg, chatID, ownerID, pin)
-}
-
-func (a *App) runBroadcast(ctx context.Context, sourceMsg *Message, chatID, ownerID int64, pin bool) {
-	defer func() {
-		a.broadcastMu.Lock()
-		if current, ok := a.broadcastContexts[ownerID]; ok && current == ctx {
-			delete(a.broadcastContexts, ownerID)
-			delete(a.broadcastCancels, ownerID)
-		}
-		a.broadcastMu.Unlock()
-	}()
-	if sourceMsg == nil || sourceMsg.Chat == nil {
-		return
-	}
-
-	var usersDoc struct {
-		ID string `bson:"id"`
-	}
-	if err := a.Store.Users.FindOne(ctx, bson.M{"_id": "all"}).Decode(&usersDoc); err != nil && ctx.Err() != nil {
-		return
-	}
-
-	var recipientIDs []int64
-	seen := make(map[int64]bool)
-	for _, raw := range strings.Split(usersDoc.ID, ",") {
-		raw = strings.TrimSpace(raw)
-		if raw == "" {
-			continue
-		}
-		uid, err := strconv.ParseInt(raw, 10, 64)
-		if err != nil {
-			log.Printf("Ignoring invalid user ID in users collection: %q", raw)
-			continue
-		}
-		if uid > 0 && !seen[uid] {
-			seen[uid] = true
-			recipientIDs = append(recipientIDs, uid)
-		}
-	}
-
-	if len(recipientIDs) == 0 {
-		_, _ = a.Bot.SendMessage(ctx, SendMessageParams{
-			ChatID: chatID,
-			Text:   "<i>No users are saved in the users collection yet.</i>",
-		})
-		return
-	}
-
-	delivered, failed, pinned, pinFailed := 0, 0, 0, 0
-	for _, uid := range recipientIDs {
-		if ctx.Err() != nil {
-			return
-		}
-		copied, err := a.Bot.CopyMessage(ctx, uid, sourceMsg.Chat.ID, sourceMsg.MessageID, sourceMsg.ReplyMarkup, !a.isOwner(uid))
-		if err != nil {
-			if ctx.Err() != nil {
-				return
-			}
-			var apiErr *TelegramAPIError
-			if !errors.As(err, &apiErr) || apiErr.ErrorCode == 429 || apiErr.ErrorCode >= 500 {
-				// Transport and server errors can have uncertain delivery status.
-				// Stop rather than blindly retrying or skipping this recipient.
-				log.Printf("Broadcast delivery outcome is uncertain for user %d; task stopped for review: %v", uid, err)
-				_, _ = a.Bot.SendMessage(ctx, SendMessageParams{
-					ChatID: chatID,
-					Text:   "<i>Broadcast stopped because a delivery result could not be confirmed. Review the last recipient before starting another broadcast.</i>",
-				})
-				return
-			}
-			failed++
-			log.Printf("Broadcast delivery failed for user %d: %v", uid, err)
-			continue
-		}
-
-		delivered++
-		if pin {
-			if ctx.Err() != nil {
-				return
-			}
-			if pErr := a.Bot.PinChatMessage(ctx, uid, copied.MessageID, true); pErr != nil {
-				if ctx.Err() != nil {
-					return
-				}
-				pinFailed++
-				log.Printf("Broadcast pin failed for user %d: %v", uid, pErr)
-			} else {
-				pinned++
-			}
-		}
-	}
-
-	if ctx.Err() != nil {
-		return
-	}
-	result := fmt.Sprintf(
-		"<i>✨ Broadcast completed.\n\nUsers: %d\nDelivered: %d\nFailed: %d",
-		len(recipientIDs), delivered, failed,
-	)
-	if pin {
-		result += fmt.Sprintf("\nPinned: %d\nPin failed: %d", pinned, pinFailed)
-	}
-	result += "</i>"
-	_, _ = a.Bot.SendMessage(ctx, SendMessageParams{
-		ChatID: chatID,
-		Text:   result,
-	})
-}
-
-func (a *App) broadcastTimeout(tCtx context.Context, ownerID, chatID int64) {
-	timer := time.NewTimer(30 * time.Second)
-	select {
-	case <-tCtx.Done():
-		timer.Stop()
-		return
-	case <-timer.C:
-	}
-
-	ctx, cancel := context.WithTimeout(a.RootCtx, 15*time.Second)
-	defer cancel()
-	key := fmt.Sprintf("broadcast:%d", ownerID)
-	if a.Store.FindUIState(ctx, key) != nil {
-		a.cancelBroadcast(ctx, ownerID, chatID)
-		_, _ = a.Bot.SendMessage(ctx, SendMessageParams{
-			ChatID: chatID,
-			Text:   "<i>Broadcast process cancelled because no message was received within 30 seconds.</i>",
-		})
-	}
-}
-
-func (a *App) beginBroadcast(ctx context.Context, msg *Message, pin bool) {
-	if msg.From == nil || !a.isOwner(msg.From.ID) || msg.Chat == nil {
-		return
-	}
-	ownerID, chatID := msg.From.ID, msg.Chat.ID
-	cleanup := a.snapshotOwnerUI(ctx, chatID, ownerID)
-
-	promptText := "<i>Send or forward the message you want to broadcast. You have 30 seconds.</i>"
-	if msg.ReplyToMessage != nil {
-		promptText = "<i>✨ Broadcast started.</i>"
-	}
-	prompt, err := a.Bot.SendMessage(ctx, SendMessageParams{ChatID: chatID, Text: promptText})
-	if err != nil {
-		return
-	}
-
-	a.cancelBroadcast(ctx, ownerID, chatID)
-	if msg.ReplyToMessage == nil {
-		a.Store.UpsertUIState(ctx, fmt.Sprintf("broadcast:%d", ownerID), bson.M{
-			"chat_id":           chatID,
-			"prompt_message_id": prompt.MessageID,
-			"pin":               pin,
-		})
-		taskCtx, cancel := context.WithCancel(a.RootCtx)
-		a.broadcastMu.Lock()
-		a.broadcastCancels[ownerID] = cancel
-		a.broadcastContexts[ownerID] = taskCtx
-		a.broadcastMu.Unlock()
-		go a.broadcastTimeout(taskCtx, ownerID, chatID)
-	} else {
-		replyCopy := *msg.ReplyToMessage
-		a.startBroadcastTask(&replyCopy, chatID, ownerID, pin)
-	}
-	a.finishOwnerCommandAfterResponse(ctx, msg, cleanup, ownerMessageRef{})
-}
-
-func (a *App) handleCancelCommand(ctx context.Context, msg *Message) {
-	if msg == nil || msg.From == nil || msg.Chat == nil || !a.isOwner(msg.From.ID) {
-		return
-	}
-	ownerID, chatID := msg.From.ID, msg.Chat.ID
-	cleanup := a.snapshotOwnerUI(ctx, chatID, ownerID)
-	cancelled := a.cancelBroadcast(ctx, ownerID, chatID)
-
-	text := "<i>No active broadcast task is running.</i>"
-	if cancelled {
-		text = "<i>✨ Broadcast task cancelled. It will not resume automatically.</i>"
-	}
-	sent, err := a.Bot.SendMessage(ctx, SendMessageParams{
-		ChatID: chatID,
-		Text:   text,
-	})
-	if err != nil {
-		return
-	}
-	a.finishOwnerCommandAfterResponse(ctx, msg, cleanup, ownerMessageRef{
-		ChatID: chatID, MessageID: sent.MessageID,
-	})
-}
-
 func (a *App) handleAllSettingsCommand(ctx context.Context, msg *Message) {
 	if msg.From == nil || !a.isOwner(msg.From.ID) || msg.Chat == nil {
 		return
@@ -2300,20 +2072,19 @@ func (a *App) handleOwnerInput(ctx context.Context, msg *Message) {
 	}
 	bKey := fmt.Sprintf("broadcast:%d", msg.From.ID)
 	if bState := a.Store.FindUIState(ctx, bKey); bState != nil {
-		a.broadcastMu.Lock()
-		if cancel, ok := a.broadcastCancels[msg.From.ID]; ok {
-			cancel()
-			delete(a.broadcastCancels, msg.From.ID)
-			delete(a.broadcastContexts, msg.From.ID)
-		}
-		a.broadcastMu.Unlock()
-		a.Store.DeleteUIState(ctx, bKey)
+		msgCopy := *msg
+		a.cancelBroadcast(ctx, msg.From.ID, bState.ChatID)
 		if bState.PromptMessageID != 0 {
 			_ = a.Bot.DeleteMessage(ctx, bState.ChatID, bState.PromptMessageID)
 		}
-		msgCopy := *msg
-		a.startBroadcastTask(&msgCopy, bState.ChatID, msg.From.ID, bState.Pin)
-		_ = a.Bot.DeleteMessage(ctx, msg.Chat.ID, msg.MessageID)
+		if err := a.startBroadcastTask(ctx, &msgCopy, bState.ChatID, msg.From.ID, bState.Pin); err != nil {
+			_, _ = a.Bot.SendMessage(ctx, SendMessageParams{
+				ChatID: bState.ChatID,
+				Text: "<i>Could not start the broadcast task. Please try again.</i>",
+			})
+		}
+		// Keep the source message intact: CopyMessage requires the original
+		// Telegram message ID to remain available while the task is running.
 		return
 	}
 
