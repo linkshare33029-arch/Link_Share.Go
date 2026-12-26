@@ -152,10 +152,6 @@ func TestBotAPIMethodWrappers(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		if strings.HasSuffix(r.URL.Path, "/getUpdates") {
-			_, _ = w.Write([]byte(`{"ok":true,"result":[]}`))
-			return
-		}
 		_, _ = w.Write([]byte(`{"ok":true,"result":{}}`))
 	}))
 	defer server.Close()
