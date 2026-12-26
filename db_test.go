@@ -201,3 +201,11 @@ func TestNormalizeNumbersHandlesNestedValues(t *testing.T) {
 		t.Fatalf("nested BSON number was not normalized: %#v", value["bson"])
 	}
 }
+
+func TestStartConfigExplicitDisabledFlags(t *testing.T) {
+	disabled := false
+	cfg := StartConfig{Enabled: &disabled, AboutEnabled: &disabled}
+	if cfg.IsEnabled() || cfg.IsAboutEnabled() {
+		t.Fatal("explicitly disabled Start config flags should remain disabled")
+	}
+}
