@@ -2177,9 +2177,6 @@ func (a *App) handleOwnerInput(ctx context.Context, msg *Message) {
 		case action == "media":
 			prompt += "\n\nSend a photo or GIF."
 		}
-		if pending.PromptMessageID != 0 {
-			_ = a.Bot.DeleteMessage(ctx, pending.PanelChatID, pending.PromptMessageID)
-		}
 		cancelCB := "settings"
 		if strings.HasPrefix(action, "start_") {
 			cancelCB = "startcfg:cancel"
@@ -2195,6 +2192,9 @@ func (a *App) handleOwnerInput(ctx context.Context, msg *Message) {
 		})
 		if err == nil {
 			a.Store.UpsertUIState(ctx, pKey, bson.M{"prompt_message_id": retry.MessageID})
+			if pending.PromptMessageID != 0 && pending.PromptMessageID != retry.MessageID {
+				_ = a.Bot.DeleteMessage(ctx, pending.PanelChatID, pending.PromptMessageID)
+			}
 		}
 	}
 
@@ -2205,14 +2205,6 @@ func (a *App) handleOwnerInput(ctx context.Context, msg *Message) {
 			return
 		}
 		idx := strings.TrimPrefix(action, "start_button_text_")
-		a.Store.UpsertUIState(ctx, pKey, bson.M{
-			"button_text": textVal,
-			"action":      "start_button_url_" + idx,
-		})
-		_ = a.Bot.DeleteMessage(ctx, msg.Chat.ID, msg.MessageID)
-		if pending.PromptMessageID != 0 {
-			_ = a.Bot.DeleteMessage(ctx, pending.PanelChatID, pending.PromptMessageID)
-		}
 		nextPrompt, err := a.Bot.SendMessage(ctx, SendMessageParams{
 			ChatID: pending.PanelChatID,
 			Text:   fmt.Sprintf("<i>Now send the URL for Start Message Button %s.</i>", idx),
@@ -2223,7 +2215,15 @@ func (a *App) handleOwnerInput(ctx context.Context, msg *Message) {
 			},
 		})
 		if err == nil {
-			a.Store.UpsertUIState(ctx, pKey, bson.M{"prompt_message_id": nextPrompt.MessageID})
+			a.Store.UpsertUIState(ctx, pKey, bson.M{
+				"button_text": textVal,
+				"action": "start_button_url_" + idx,
+				"prompt_message_id": nextPrompt.MessageID,
+			})
+			if pending.PromptMessageID != 0 {
+				_ = a.Bot.DeleteMessage(ctx, pending.PanelChatID, pending.PromptMessageID)
+			}
+			_ = a.Bot.DeleteMessage(ctx, msg.Chat.ID, msg.MessageID)
 		}
 		return
 	}
@@ -2362,45 +2362,54 @@ func (a *App) handleOwnerInput(ctx context.Context, msg *Message) {
 		return
 	}
 
-	a.clearOwnerPrompt(ctx, msg.From.ID)
-	_ = a.Bot.DeleteMessage(ctx, msg.Chat.ID, msg.MessageID)
-
+	panelUpdated := false
 	if strings.HasPrefix(action, "start_") {
 		cfg, _ := a.Store.GetStartConfig(ctx)
-		var success string
+		var body string
 		var markup *InlineKeyboardMarkup
 		switch {
 		case action == "start_caption":
-			success = "<i>✨ Successfully Updated New Start Message Caption.</i>"
+			body = "<b><u>CAPTION</u></b>\n\n<i>✨ Start message caption updated successfully.</i>"
 			markup = startSubmenuKeyboard("caption", cfg)
 		case action == "start_media":
-			success = "<i>✨ Start Message media added successfully.</i>"
+			body = "<b><u>MEDIA</u></b>\n\n<i>✨ Start message media updated successfully.</i>"
 			markup = startSubmenuKeyboard("media", cfg)
 		case strings.HasPrefix(action, "start_button_url_"):
 			idx := strings.TrimPrefix(action, "start_button_url_")
-			success = fmt.Sprintf("<i>✨ Start Message Button %s added successfully.</i>\n\n%s", idx, startButtonsBody(cfg))
+			body = fmt.Sprintf("<b><u>START BUTTONS</u></b>\n\n<i>✨ Start Message Button %s added successfully.</i>", idx)
 			markup = startButtonsKeyboard(cfg)
 		default:
-			success = startSettingsBody(cfg)
+			body = startSettingsBody(cfg)
 			markup = startSettingsKeyboard("")
 		}
-		if err := a.Bot.EditMessageText(ctx, EditMessageTextParams{
-			ChatID:      pending.PanelChatID,
-			MessageID:   pending.PanelMessageID,
-			Text:        success,
-			ReplyMarkup: markup,
-		}); err != nil && !isMessageNotModified(err) {
+		err := a.Bot.EditMessageText(ctx, EditMessageTextParams{
+			ChatID:             pending.PanelChatID,
+			MessageID:          pending.PanelMessageID,
+			Text:               body,
+			ReplyMarkup:        markup,
+			LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
+		})
+		panelUpdated = err == nil || isMessageNotModified(err)
+		if !panelUpdated {
 			log.Printf("Could not restore start settings panel: %v", err)
 		}
 	} else {
-		if err := a.Bot.EditMessageText(ctx, EditMessageTextParams{
-			ChatID:      pending.PanelChatID,
-			MessageID:   pending.PanelMessageID,
-			Text:        "<b><i>LINKS POST</i></b>\n\n<i>Edit caption, media, and button using the buttons below:</i>",
-			ReplyMarkup: settingsKeyboard(""),
-		}); err != nil && !isMessageNotModified(err) {
+		body := "<b><u>LINKS POST</u></b>\n\n<i>✨ Links Post settings updated successfully.</i>"
+		err := a.Bot.EditMessageText(ctx, EditMessageTextParams{
+			ChatID:             pending.PanelChatID,
+			MessageID:          pending.PanelMessageID,
+			Text:               body,
+			ReplyMarkup:        settingsKeyboard(""),
+			LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
+		})
+		panelUpdated = err == nil || isMessageNotModified(err)
+		if !panelUpdated {
 			log.Printf("Could not restore settings panel: %v", err)
 		}
+	}
+	if panelUpdated {
+		a.clearOwnerPrompt(ctx, msg.From.ID)
+		_ = a.Bot.DeleteMessage(ctx, msg.Chat.ID, msg.MessageID)
 	}
 }
 
