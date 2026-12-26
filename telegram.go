@@ -43,7 +43,6 @@ type Bot struct {
 	Token      string
 	BaseURL    string
 	Client     *http.Client
-	PollClient *http.Client
 	Me         *User
 }
 
@@ -399,22 +398,6 @@ func (b *Bot) SetWebhook(ctx context.Context, url, secretToken string, allowedUp
 		"allowed_updates":      allowedUpdates,
 		"drop_pending_updates": dropPending,
 	}, nil)
-}
-
-func (b *Bot) DeleteWebhook(ctx context.Context, dropPending bool) error {
-	return b.call(ctx, "deleteWebhook", map[string]any{
-		"drop_pending_updates": dropPending,
-	}, nil)
-}
-
-func (b *Bot) GetUpdates(ctx context.Context, offset int64, timeout int, allowedUpdates []string) ([]Update, error) {
-	var updates []Update
-	err := b.callWithClient(ctx, b.PollClient, "getUpdates", map[string]any{
-		"offset":          offset,
-		"timeout":         timeout,
-		"allowed_updates": allowedUpdates,
-	}, &updates)
-	return updates, err
 }
 
 type ReplyParameters struct {
