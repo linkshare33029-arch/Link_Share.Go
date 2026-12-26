@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -390,4 +391,117 @@ func TestHandleCallbackQueryBlocksNonOwnerActions(t *testing.T) {
 	if response["text"] != "Not allowed" || response["show_alert"] != true {
 		t.Fatalf("non-owner callback response = %#v", response)
 	}
+}
+
+func TestExpireOneLinkDeliversFailureReportToEveryOwnerBeforeDeleting(t *testing.T) {
+	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
+	mt.Run("all owner reports delivered", func(mt *mtest.T) {
+		mt.AddMockResponses(
+			mtest.CreateSuccessResponse(bson.E{Key: "n", Value: 1}, bson.E{Key: "nModified", Value: 1}),
+			mtest.CreateSuccessResponse(bson.E{Key: "n", Value: 1}, bson.E{Key: "nModified", Value: 1}),
+			mtest.CreateSuccessResponse(bson.E{Key: "n", Value: 1}),
+		)
+		var mu sync.Mutex
+		notified := make(map[string]bool)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if err := r.ParseForm(); err != nil {
+				t.Errorf("ParseForm() error = %v", err)
+			}
+			mu.Lock()
+			notified[r.FormValue("chat_id")] = true
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":1,"chat":{"id":111,"type":"private"}}}`))
+		}))
+		defer server.Close()
+
+		app := &App{
+			Bot:      &Bot{BaseURL: server.URL + "/", Client: server.Client()},
+			Store:    &Store{Issued: mt.Coll},
+			RootCtx:  context.Background(),
+			OwnerIDs: map[int64]bool{111: true, 222: true},
+		}
+		record := IssuedLink{
+			ID:             primitive.NewObjectID(),
+			ChatID:         -100123,
+			ChatTitle:      "Announcements",
+			InviteLink:     "https://t.me/+failed",
+			ExpiresAt:      time.Now().Add(-time.Second),
+			RevokeAttempts: 1 + inviteRevokeMaxRetries,
+			LastRevokeError: "Bad Request: CHAT_ADMIN_REQUIRED",
+		}
+		app.expireOneLink(context.Background(), record.ID.Hex(), record)
+
+		mu.Lock()
+		defer mu.Unlock()
+		if len(notified) != 2 || !notified["111"] || !notified["222"] {
+			t.Fatalf("owner notifications = %#v, want both owner IDs", notified)
+		}
+	})
+}
+
+func TestExpireOneLinkRetainsRecordWhenOwnerReportCannotBeDelivered(t *testing.T) {
+	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
+	mt.Run("notification failure schedules retry", func(mt *mtest.T) {
+		mt.AddMockResponses(mtest.CreateSuccessResponse(
+			bson.E{Key: "n", Value: 1},
+			bson.E{Key: "nModified", Value: 1},
+		))
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"ok":false,"error_code":500,"description":"temporary send failure"}`))
+		}))
+		defer server.Close()
+
+		app := &App{
+			Bot:            &Bot{BaseURL: server.URL + "/", Client: server.Client()},
+			Store:          &Store{Issued: mt.Coll},
+			RootCtx:        context.Background(),
+			OwnerIDs:       map[int64]bool{111: true},
+			expiryCancels:  make(map[string]context.CancelFunc),
+			expiryContexts: make(map[string]context.Context),
+		}
+		record := IssuedLink{
+			ID:              primitive.NewObjectID(),
+			ChatID:          -100123,
+			ChatTitle:       "Announcements",
+			InviteLink:      "https://t.me/+failed",
+			ExpiresAt:       time.Now().Add(-time.Second),
+			RevokeAttempts:  1 + inviteRevokeMaxRetries,
+			LastRevokeError: "Bad Request: CHAT_ADMIN_REQUIRED",
+		}
+		app.expireOneLink(context.Background(), record.ID.Hex(), record)
+		app.expiryMu.Lock()
+		_, retryScheduled := app.expiryCancels[record.ID.Hex()]
+		app.expiryMu.Unlock()
+		if !retryScheduled {
+			t.Fatal("failed owner notification must retain the record and schedule a retry")
+		}
+		app.cancelExpiryTask(record.ID.Hex())
+
+		for _, event := range mt.GetAllStartedEvents() {
+			if event.CommandName == "delete" {
+				t.Fatal("invite record must not be deleted before owner notification succeeds")
+			}
+		}
+	})
+}
+
+func TestLockPickerDoesNotSerializeDifferentOwners(t *testing.T) {
+	app := &App{}
+	unlockFirst := app.lockPicker(111)
+	secondOwnerAcquired := make(chan struct{})
+	go func() {
+		unlock := app.lockPicker(222)
+		close(secondOwnerAcquired)
+		unlock()
+	}()
+	select {
+	case <-secondOwnerAcquired:
+	case <-time.After(time.Second):
+		unlockFirst()
+		t.Fatal("picker lock for another owner was blocked")
+	}
+	unlockFirst()
 }
