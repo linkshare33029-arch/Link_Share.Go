@@ -13,10 +13,6 @@ import (
 	"go.mongodb.org/mongo-driver/mongo/options"
 )
 
-func broadcastTaskID(ownerID int64) string {
-	return fmt.Sprintf("broadcast-task:%d", ownerID)
-}
-
 func (a *App) loadBroadcastRecipients(ctx context.Context) ([]int64, error) {
 	var userDoc bson.M
 	if err := a.Store.Users.FindOne(ctx, bson.M{"_id": "all"}).Decode(&userDoc); err != nil {
@@ -47,7 +43,10 @@ func (a *App) updateBroadcastTask(task *BroadcastTaskDoc) error {
 	task.UpdatedAt = time.Now().UTC()
 	persistCtx, cancel := context.WithTimeout(a.RootCtx, 10*time.Second)
 	defer cancel()
-	_, err := a.Store.BroadcastTasks.UpdateOne(persistCtx, bson.M{"_id": task.ID}, bson.M{
+	_, err := a.Store.BroadcastTasks.UpdateOne(persistCtx, bson.M{
+		"_id": task.ID,
+		"status": bson.M{"$ne": "cancelled"},
+	}, bson.M{
 		"$set": bson.M{
 			"status":             task.Status,
 			"operation":          task.Operation,
@@ -80,7 +79,7 @@ func (a *App) startBroadcastTask(ctx context.Context, sourceMsg *Message, chatID
 
 	now := time.Now().UTC()
 	task := BroadcastTaskDoc{
-		ID:              broadcastTaskID(ownerID),
+		ID:              fmt.Sprintf("broadcast-task:%d:%d", ownerID, now.UnixNano()),
 		OwnerID:         ownerID,
 		ChatID:          chatID,
 		SourceChatID:    sourceMsg.Chat.ID,
@@ -360,12 +359,12 @@ func (a *App) cancelBroadcast(ctx context.Context, ownerID, chatID int64) bool {
 	}
 	a.broadcastMu.Unlock()
 
-	taskResult, taskErr := a.Store.BroadcastTasks.UpdateOne(ctx, bson.M{
-		"_id":    broadcastTaskID(ownerID),
+	taskResult, taskErr := a.Store.BroadcastTasks.UpdateMany(ctx, bson.M{
+		"owner_id": ownerID,
 		"status": bson.M{"$in": bson.A{"running", "flood_wait", "copy_in_flight", "pin_in_flight"}},
 	}, bson.M{"$set": bson.M{
-		"status":     "cancelled",
-		"retry_at":   nil,
+		"status": "cancelled",
+		"retry_at": nil,
 		"last_error": "cancelled by owner",
 		"updated_at": time.Now().UTC(),
 	}})
@@ -472,11 +471,11 @@ func (a *App) handleCancelCommand(ctx context.Context, msg *Message) {
 	a.broadcastMu.Unlock()
 	pending := a.Store.FindUIState(ctx, fmt.Sprintf("broadcast:%d", ownerID)) != nil
 	var task BroadcastTaskDoc
-	if err := a.Store.BroadcastTasks.FindOne(ctx, bson.M{"_id": broadcastTaskID(ownerID)}).Decode(&task); err == nil {
-		switch task.Status {
-		case "running", "flood_wait", "copy_in_flight", "pin_in_flight":
-			hadTask = true
-		}
+	if err := a.Store.BroadcastTasks.FindOne(ctx, bson.M{
+		"owner_id": ownerID,
+		"status": bson.M{"$in": bson.A{"running", "flood_wait", "copy_in_flight", "pin_in_flight"}},
+	}).Decode(&task); err == nil {
+		hadTask = true
 	}
 	text := "<i>No active broadcast task is running.</i>"
 	if hadTask || pending {
