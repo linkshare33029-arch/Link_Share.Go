@@ -402,13 +402,16 @@ func TestExpireOneLinkDeliversFailureReportToEveryOwnerBeforeDeleting(t *testing
 			mtest.CreateSuccessResponse(bson.E{Key: "n", Value: 1}),
 		)
 		var mu sync.Mutex
-		notified := make(map[string]bool)
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if err := r.ParseForm(); err != nil {
-				t.Errorf("ParseForm() error = %v", err)
+		notified := make(map[int64]bool)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var payload struct {
+				ChatID int64 `json:"chat_id"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+				t.Errorf("Decode sendMessage payload: %v", err)
 			}
 			mu.Lock()
-			notified[r.FormValue("chat_id")] = true
+			notified[payload.ChatID] = true
 			mu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":1,"chat":{"id":111,"type":"private"}}}`))
@@ -434,7 +437,7 @@ func TestExpireOneLinkDeliversFailureReportToEveryOwnerBeforeDeleting(t *testing
 
 		mu.Lock()
 		defer mu.Unlock()
-		if len(notified) != 2 || !notified["111"] || !notified["222"] {
+		if len(notified) != 2 || !notified[111] || !notified[222] {
 			t.Fatalf("owner notifications = %#v, want both owner IDs", notified)
 		}
 	})
