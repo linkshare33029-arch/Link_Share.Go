@@ -344,3 +344,32 @@ func TestAddedChatsParentHidesAddButton(t *testing.T) {
 		}
 	}
 }
+
+func TestHomePanelRefreshAndRestoreStateRules(t *testing.T) {
+	for _, action := range []string{"", "addedchats"} {
+		if !shouldRefreshHomePanel(action) {
+			t.Errorf("shouldRefreshHomePanel(%q) = false, want true", action)
+		}
+	}
+	for _, action := range []string{"chatsroot", "detail", "add_picker", "replace_picker"} {
+		if shouldRefreshHomePanel(action) {
+			t.Errorf("shouldRefreshHomePanel(%q) = true, want false", action)
+		}
+	}
+	if got := homeActionForBackCallback("allsettings:chats"); got != "addedchats" {
+		t.Fatalf("homeActionForBackCallback() = %q, want addedchats", got)
+	}
+	if got := homeActionForBackCallback("home"); got != "" {
+		t.Fatalf("root home action = %q, want empty", got)
+	}
+	for _, tt := range []struct{ picker, back, want string }{
+		{picker: "replace", back: "home", want: "detail"},
+		{picker: "add_from_chatsroot", back: "allsettings:home", want: "chatsroot"},
+		{picker: "add_from_home", back: "allsettings:chats", want: "addedchats"},
+		{picker: "add_from_home", back: "", want: ""},
+	} {
+		if got := restoredHomeAction(tt.picker, tt.back); got != tt.want {
+			t.Errorf("restoredHomeAction(%q, %q) = %q, want %q", tt.picker, tt.back, got, tt.want)
+		}
+	}
+}
