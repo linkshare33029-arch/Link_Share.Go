@@ -618,26 +618,26 @@ func (a *App) syncSingleChatMeta(doc ChatDoc) {
 
 // --- Expiry Engine & Chat Member Revocation ---
 
+func inviteAlreadyInactive(err error) bool {
+	if !isBadRequest(err) {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "invite link is already revoked") ||
+		strings.Contains(lower, "invite link has already been revoked") ||
+		strings.Contains(lower, "invite link has expired") ||
+		strings.Contains(lower, "invite link is expired")
+}
+
 func (a *App) revokeRecord(ctx context.Context, rec *IssuedLink) bool {
 	err := a.Bot.RevokeChatInviteLink(ctx, rec.ChatID, rec.InviteLink)
 	if err != nil {
-		if isBadRequest(err) {
-			lower := strings.ToLower(err.Error())
-			alreadyInactive := strings.Contains(lower, "invite link is already revoked") ||
-				strings.Contains(lower, "invite link has already been revoked") ||
-				strings.Contains(lower, "invite link has expired") ||
-				strings.Contains(lower, "invite link is expired")
-			if !alreadyInactive {
-				rec.LastRevokeError = err.Error()
-				log.Printf("Telegram rejected invite revoke for %d: %v", rec.ChatID, err)
-				return false
-			}
-			log.Printf("Invite is already inactive: %v", err)
-		} else {
+		if !inviteAlreadyInactive(err) {
 			rec.LastRevokeError = err.Error()
-			log.Printf("Invite revoke API failure for chat %d: %v", rec.ChatID, err)
+			log.Printf("Telegram invite revoke failed for chat %d: %v", rec.ChatID, err)
 			return false
 		}
+		log.Printf("Invite is already inactive: %v", err)
 	}
 	now := time.Now().UTC()
 	_, _ = a.Store.Issued.UpdateOne(ctx, bson.M{"_id": rec.ID}, bson.M{
