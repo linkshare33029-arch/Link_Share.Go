@@ -385,6 +385,11 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 		}
 	}
 
+	if err == nil && invite != nil && invite.ExpireDate > 0 {
+		// Schedule against Telegram's returned expiry timestamp, not merely
+		// the requested value, so revocation never starts before the live link expires.
+		expiresAt = time.Unix(invite.ExpireDate, 0).UTC()
+	}
 	if err != nil {
 		log.Printf("Invite creation failed for chat %d: %v", chatDoc.ChatID, err)
 		errText := "<i>Something went wrong while creating your link. Please try again later.</i>"
