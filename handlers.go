@@ -1153,7 +1153,11 @@ func (a *App) renderHome(ctx context.Context, msg *Message, editExisting bool) b
 			LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
 		})
 		if err == nil || isMessageNotModified(err) {
-			a.Store.UpsertUIState(ctx, homeKey, bson.M{"message_id": targetID})
+			action := ""
+			if backCallback == "allsettings:chats" {
+				action = "addedchats"
+			}
+			a.Store.UpsertUIState(ctx, homeKey, bson.M{"message_id": targetID, "action": action})
 			return true
 		}
 		log.Printf("Could not edit saved home panel: %v", err)
@@ -1168,7 +1172,11 @@ func (a *App) renderHome(ctx context.Context, msg *Message, editExisting bool) b
 	if err != nil {
 		return false
 	}
-	a.Store.UpsertUIState(ctx, homeKey, bson.M{"message_id": sent.MessageID})
+	action := ""
+	if backCallback == "allsettings:chats" {
+		action = "addedchats"
+	}
+	a.Store.UpsertUIState(ctx, homeKey, bson.M{"message_id": sent.MessageID, "action": action})
 	return true
 }
 
@@ -1192,7 +1200,10 @@ func (a *App) refreshHomePanels(ctx context.Context) {
 		if err != nil {
 			continue
 		}
-		markup := mainKeyboard(items, panel.Page, panel.BackCallback, true)
+		if panel.Action != "" && panel.Action != "addedchats" {
+			continue
+		}
+		markup := mainKeyboard(items, panel.Page, panel.BackCallback, shouldShowAddChatButton(panel.BackCallback))
 		if err := a.Bot.EditMessageText(ctx, EditMessageTextParams{
 			ChatID:      chatID,
 			MessageID:   panel.MessageID,
@@ -1841,6 +1852,7 @@ func (a *App) handleAddMenu(ctx context.Context, call *CallbackQuery) {
 	) {
 		return
 	}
+	a.Store.UpsertUIState(ctx, fmt.Sprintf("home:%d", call.Message.Chat.ID), bson.M{"message_id": call.Message.MessageID, "action": "add_picker"})
 	a.clearOwnerPrompt(ctx, call.From.ID)
 	prompt, err := a.Bot.SendMessage(ctx, SendMessageParams{
 		ChatID:      call.Message.Chat.ID,
@@ -1883,6 +1895,7 @@ func (a *App) handleReplaceMenu(ctx context.Context, call *CallbackQuery, code s
 	) {
 		return
 	}
+	a.Store.UpsertUIState(ctx, fmt.Sprintf("home:%d", call.Message.Chat.ID), bson.M{"message_id": call.Message.MessageID, "action": "replace_picker"})
 	a.clearOwnerPrompt(ctx, call.From.ID)
 	prompt, err := a.Bot.SendMessage(ctx, SendMessageParams{
 		ChatID:      call.Message.Chat.ID,
@@ -1991,6 +2004,22 @@ func (a *App) restorePickerPanel(ctx context.Context, ownerID int64, state *UISt
 		LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
 	}); err != nil && !isMessageNotModified(err) {
 		log.Printf("Could not restore parent panel after chat selection: %v", err)
+	} else {
+		action := ""
+		switch state.Action {
+		case "replace":
+			action = "detail"
+		case "add_from_chatsroot":
+			action = "chatsroot"
+		default:
+			if state.BackCallback == "allsettings:chats" {
+				action = "addedchats"
+			}
+		}
+		a.Store.UpsertUIState(ctx, fmt.Sprintf("home:%d", state.PanelChatID), bson.M{
+			"message_id": state.PanelMessageID,
+			"action":     action,
+		})
 	}
 
 	if copyLink != "" {
@@ -2325,10 +2354,11 @@ func (a *App) handleChatDetail(ctx context.Context, call *CallbackQuery, code st
 		return
 	}
 	deepLink := fmt.Sprintf("https://t.me/%s?start=%s", a.Bot.Me.Username, code)
-	homeState := a.Store.FindUIState(ctx, fmt.Sprintf("home:%d", call.Message.Chat.ID))
+	homeKey := fmt.Sprintf("home:%d", call.Message.Chat.ID)
 	backCallback := "home"
 	_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "", false)
 	if a.editPanel(ctx, call.Message, chatDetailBody(item, deepLink), detailKeyboard(code, backCallback)) {
+		a.Store.UpsertUIState(ctx, homeKey, bson.M{"message_id": call.Message.MessageID, "action": "detail"})
 		a.clearOwnerPrompt(ctx, call.From.ID)
 	}
 }
