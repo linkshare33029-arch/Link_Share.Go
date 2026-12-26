@@ -409,7 +409,6 @@ func (a *App) restorePendingBroadcasts(ctx context.Context) error {
 
 func (a *App) cancelBroadcast(ctx context.Context, ownerID, chatID int64) bool {
 	a.broadcastMu.Lock()
-	_, hadActiveTask := a.broadcastCancels[ownerID]
 	if cancel, ok := a.broadcastCancels[ownerID]; ok {
 		cancel()
 		delete(a.broadcastCancels, ownerID)
@@ -417,16 +416,26 @@ func (a *App) cancelBroadcast(ctx context.Context, ownerID, chatID int64) bool {
 	}
 	a.broadcastMu.Unlock()
 
-	taskResult, taskErr := a.Store.BroadcastTasks.UpdateMany(ctx, bson.M{
+	filter := bson.M{
 		"owner_id": ownerID,
 		"status":   bson.M{"$in": bson.A{"running", "flood_wait", "copy_in_flight", "pin_in_flight"}},
-	}, bson.M{"$set": bson.M{
+	}
+	update := bson.M{"$set": bson.M{
 		"status":     "cancelled",
 		"retry_at":   nil,
 		"last_error": "cancelled by owner",
 		"updated_at": time.Now().UTC(),
-	}})
-	taskActive := taskErr == nil && taskResult.ModifiedCount > 0
+	}}
+	_, taskErr := a.Store.BroadcastTasks.UpdateMany(ctx, filter, update)
+	if taskErr != nil {
+		retryCtx, retryCancel := context.WithTimeout(a.RootCtx, 10*time.Second)
+		_, taskErr = a.Store.BroadcastTasks.UpdateMany(retryCtx, filter, update)
+		retryCancel()
+	}
+	if taskErr != nil {
+		log.Printf("Could not persist broadcast cancellation for owner %d: %v", ownerID, taskErr)
+		return false
+	}
 
 	key := fmt.Sprintf("broadcast:%d", ownerID)
 	state := a.Store.FindUIState(ctx, key)
@@ -440,7 +449,7 @@ func (a *App) cancelBroadcast(ctx context.Context, ownerID, chatID int64) bool {
 			_ = a.Bot.DeleteMessage(ctx, targetChat, state.PromptMessageID)
 		}
 	}
-	return hadActiveTask || taskActive || state != nil
+	return true
 }
 
 func (a *App) broadcastTimeout(tCtx context.Context, ownerID, chatID int64) {
@@ -473,31 +482,44 @@ func (a *App) beginBroadcast(ctx context.Context, msg *Message, pin bool) {
 	cleanup := a.snapshotOwnerUI(ctx, chatID, ownerID)
 
 	if msg.ReplyToMessage != nil {
-		a.cancelBroadcast(ctx, ownerID, chatID)
-		source := *msg.ReplyToMessage
-		if err := a.startBroadcastTask(ctx, &source, chatID, ownerID, pin); err != nil {
-			sent, sendErr := a.Bot.SendMessage(ctx, SendMessageParams{
-				ChatID: chatID,
-				Text:   "<i>Could not start the broadcast task. Please try again.</i>",
-			})
-			if sendErr == nil && sent != nil {
-				a.trackOwnerPrompt(ctx, ownerID, chatID, sent.MessageID)
-				a.finishOwnerCommandAfterResponse(ctx, msg, cleanup, ownerMessageRef{
-					ChatID: chatID, MessageID: sent.MessageID,
-				})
-			}
+		response, err := a.Bot.SendMessage(ctx, SendMessageParams{
+			ChatID: chatID,
+			Text:   "<i>Preparing the broadcast task...</i>",
+		})
+		if err != nil || response == nil {
 			return
 		}
-		sent, sendErr := a.Bot.SendMessage(ctx, SendMessageParams{
-			ChatID: chatID,
-			Text:   "<i>✨ Broadcast started successfully.</i>",
-		})
-		if sendErr == nil && sent != nil {
-			a.trackOwnerPrompt(ctx, ownerID, chatID, sent.MessageID)
-			a.finishOwnerCommandAfterResponse(ctx, msg, cleanup, ownerMessageRef{
-				ChatID: chatID, MessageID: sent.MessageID,
-			})
+
+		finishResponse := func(body string) {
+			if editErr := a.Bot.EditMessageText(ctx, EditMessageTextParams{
+				ChatID:             chatID,
+				MessageID:          response.MessageID,
+				Text:               body,
+				LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
+			}); editErr != nil && !isMessageNotModified(editErr) {
+				log.Printf("Could not update broadcast command response: %v", editErr)
+				fallback, sendErr := a.Bot.SendMessage(ctx, SendMessageParams{ChatID: chatID, Text: body})
+				if sendErr == nil && fallback != nil {
+					_ = a.Bot.DeleteMessage(ctx, chatID, response.MessageID)
+					a.trackOwnerPrompt(ctx, ownerID, chatID, fallback.MessageID)
+					a.finishOwnerCommandAfterResponse(ctx, msg, cleanup, ownerMessageRef{ChatID: chatID, MessageID: fallback.MessageID})
+					return
+				}
+			}
+			a.trackOwnerPrompt(ctx, ownerID, chatID, response.MessageID)
+			a.finishOwnerCommandAfterResponse(ctx, msg, cleanup, ownerMessageRef{ChatID: chatID, MessageID: response.MessageID})
 		}
+
+		if !a.cancelBroadcast(ctx, ownerID, chatID) {
+			finishResponse("<i>Could not confirm cancellation of the previous broadcast. No new broadcast was started. Please retry when storage is available.</i>")
+			return
+		}
+		source := *msg.ReplyToMessage
+		if err := a.startBroadcastTask(ctx, &source, chatID, ownerID, pin); err != nil {
+			finishResponse("<i>Could not start the broadcast task. Please try again.</i>")
+			return
+		}
+		finishResponse("<i>✨ Broadcast started successfully.</i>")
 		return
 	}
 
@@ -505,10 +527,21 @@ func (a *App) beginBroadcast(ctx context.Context, msg *Message, pin bool) {
 		ChatID: chatID,
 		Text:   "<i>Send or forward the message you want to broadcast. You have 30 seconds.</i>",
 	})
-	if err != nil {
+	if err != nil || prompt == nil {
 		return
 	}
-	a.cancelBroadcast(ctx, ownerID, chatID)
+	if !a.cancelBroadcast(ctx, ownerID, chatID) {
+		_ = a.Bot.EditMessageText(ctx, EditMessageTextParams{
+			ChatID:             chatID,
+			MessageID:          prompt.MessageID,
+			Text:               "<i>Could not confirm cancellation of the previous broadcast. No new broadcast was started. Please retry when storage is available.</i>",
+			LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
+		})
+		a.trackOwnerPrompt(ctx, ownerID, chatID, prompt.MessageID)
+		a.finishOwnerCommandAfterResponse(ctx, msg, cleanup, ownerMessageRef{ChatID: chatID, MessageID: prompt.MessageID})
+		return
+	}
+
 	a.Store.UpsertUIState(ctx, fmt.Sprintf("broadcast:%d", ownerID), bson.M{
 		"chat_id": chatID, "prompt_message_id": prompt.MessageID, "pin": pin,
 	})
@@ -518,7 +551,7 @@ func (a *App) beginBroadcast(ctx context.Context, msg *Message, pin bool) {
 	a.broadcastContexts[ownerID] = taskCtx
 	a.broadcastMu.Unlock()
 	go a.broadcastTimeout(taskCtx, ownerID, chatID)
-	a.finishOwnerCommandAfterResponse(ctx, msg, cleanup, ownerMessageRef{})
+	a.finishOwnerCommandAfterResponse(ctx, msg, cleanup, ownerMessageRef{ChatID: chatID, MessageID: prompt.MessageID})
 }
 
 func (a *App) handleCancelCommand(ctx context.Context, msg *Message) {
