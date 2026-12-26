@@ -46,7 +46,6 @@ func TestRevokeRecordOnlyTreatsKnownInactiveLinksAsSuccess(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
-			defer mt.Close()
 			mt.Run("revoke", func(mt *mtest.T) {
 				if tt.wantDBUpdate {
 					mt.AddMockResponses(mtest.CreateSuccessResponse())
@@ -81,7 +80,6 @@ func TestRevokeRecordOnlyTreatsKnownInactiveLinksAsSuccess(t *testing.T) {
 
 func TestExpireOneLinkRevokesAndDeletesExpiredRecord(t *testing.T) {
 	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
-	defer mt.Close()
 	mt.Run("expired link", func(mt *mtest.T) {
 		id := primitive.NewObjectID()
 		expiresAt := time.Now().Add(-time.Second).UTC()
