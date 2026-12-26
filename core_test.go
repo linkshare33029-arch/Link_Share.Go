@@ -283,6 +283,7 @@ func TestIssuedLinkRetryCheckpointBSONRoundTrip(t *testing.T) {
 		RevokeAttempts:  2,
 		NextRevokeAt:    &nextRetry,
 		LastRevokeError: "temporary Telegram error",
+		NotifiedOwnerIDs: []int64{111, 222},
 	}
 	encoded, err := bson.Marshal(original)
 	if err != nil {
@@ -300,6 +301,11 @@ func TestIssuedLinkRetryCheckpointBSONRoundTrip(t *testing.T) {
 	}
 	if restored.LastRevokeError != original.LastRevokeError {
 		t.Errorf("LastRevokeError = %q, want %q", restored.LastRevokeError, original.LastRevokeError)
+	}
+	if len(restored.NotifiedOwnerIDs) != len(original.NotifiedOwnerIDs) ||
+		restored.NotifiedOwnerIDs[0] != original.NotifiedOwnerIDs[0] ||
+		restored.NotifiedOwnerIDs[1] != original.NotifiedOwnerIDs[1] {
+		t.Errorf("NotifiedOwnerIDs = %v, want %v", restored.NotifiedOwnerIDs, original.NotifiedOwnerIDs)
 	}
 }
 
