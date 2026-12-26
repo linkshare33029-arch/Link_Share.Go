@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"strings"
 )
 
 func TestTelegramCallRetriesAfterExactFloodWait(t *testing.T) {
@@ -142,5 +143,141 @@ func TestTelegramErrorClassification(t *testing.T) {
 				t.Errorf("isMessageNotModified() = %v, want %v", got, tt.notModified)
 			}
 		})
+	}
+}
+
+func TestBotAPIMethodWrappers(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/getUpdates") {
+			_, _ = w.Write([]byte(`{"ok":true,"result":[]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"result":{}}`))
+	}))
+	defer server.Close()
+
+	bot := &Bot{
+		BaseURL:    server.URL + "/",
+		Client:     server.Client(),
+		PollClient: server.Client(),
+	}
+	ctx := context.Background()
+	entities := []json.RawMessage{json.RawMessage(`{"type":"bold","offset":0,"length":1}`)}
+	markup := &InlineKeyboardMarkup{}
+
+	operations := []struct {
+		name string
+		call func() error
+	}{
+		{name: "getMe", call: func() error { _, err := bot.GetMe(ctx); return err }},
+		{name: "setMyDefaultAdministratorRights", call: func() error {
+			return bot.SetMyDefaultAdministratorRights(ctx, ChatAdministratorRights{CanInviteUsers: true}, true)
+		}},
+		{name: "setMyCommands without scope", call: func() error {
+			return bot.SetMyCommands(ctx, []BotCommand{{Command: "start"}}, nil)
+		}},
+		{name: "setMyCommands with scope", call: func() error {
+			return bot.SetMyCommands(ctx, []BotCommand{{Command: "owner"}}, BotCommandScopeChat{Type: "chat", ChatID: 1})
+		}},
+		{name: "setWebhook", call: func() error {
+			return bot.SetWebhook(ctx, "https://example.com/hook", "secret", []string{"message"}, false)
+		}},
+		{name: "deleteWebhook", call: func() error { return bot.DeleteWebhook(ctx, true) }},
+		{name: "getUpdates", call: func() error { _, err := bot.GetUpdates(ctx, 1, 0, []string{"message"}); return err }},
+		{name: "sendMessage default parse mode", call: func() error {
+			_, err := bot.SendMessage(ctx, SendMessageParams{ChatID: 1, Text: "hello"})
+			return err
+		}},
+		{name: "sendMessage with entities", call: func() error {
+			_, err := bot.SendMessage(ctx, SendMessageParams{ChatID: 1, Text: "hello", Entities: entities})
+			return err
+		}},
+		{name: "sendPhoto", call: func() error {
+			_, err := bot.SendPhoto(ctx, SendMediaParams{ChatID: 1, Photo: "file-id", Caption: "caption"})
+			return err
+		}},
+		{name: "sendAnimation", call: func() error {
+			_, err := bot.SendAnimation(ctx, SendMediaParams{ChatID: 1, Animation: "file-id", Caption: "caption"})
+			return err
+		}},
+		{name: "editMessageText", call: func() error {
+			return bot.EditMessageText(ctx, EditMessageTextParams{ChatID: 1, MessageID: 2, Text: "updated"})
+		}},
+		{name: "editMessageCaption", call: func() error {
+			return bot.EditMessageCaption(ctx, EditMessageCaptionParams{ChatID: 1, MessageID: 2, Caption: "updated"})
+		}},
+		{name: "deleteMessage", call: func() error { return bot.DeleteMessage(ctx, 1, 2) }},
+		{name: "answerCallbackQuery with alert", call: func() error {
+			return bot.AnswerCallbackQuery(ctx, "callback", "saved", true)
+		}},
+		{name: "answerCallbackQuery without optional fields", call: func() error {
+			return bot.AnswerCallbackQuery(ctx, "callback", "", false)
+		}},
+		{name: "getChat", call: func() error { _, err := bot.GetChat(ctx, int64(1)); return err }},
+		{name: "getChatMember", call: func() error { _, err := bot.GetChatMember(ctx, 1, 2); return err }},
+		{name: "createChatInviteLink", call: func() error {
+			_, err := bot.CreateChatInviteLink(ctx, CreateInviteLinkParams{ChatID: 1, MemberLimit: 1})
+			return err
+		}},
+		{name: "revokeChatInviteLink", call: func() error { return bot.RevokeChatInviteLink(ctx, 1, "https://t.me/+invite") }},
+		{name: "copyMessage without markup", call: func() error {
+			_, err := bot.CopyMessage(ctx, 1, 2, 3, nil, true)
+			return err
+		}},
+		{name: "copyMessage with markup", call: func() error {
+			_, err := bot.CopyMessage(ctx, 1, 2, 3, markup, false)
+			return err
+		}},
+		{name: "pinChatMessage", call: func() error { return bot.PinChatMessage(ctx, 1, 2, true) }},
+	}
+	for _, operation := range operations {
+		t.Run(operation.name, func(t *testing.T) {
+			if err := operation.call(); err != nil {
+				t.Fatalf("%s returned error: %v", operation.name, err)
+			}
+		})
+	}
+	if got := calls.Load(); got != int32(len(operations)) {
+		t.Fatalf("Telegram endpoint calls = %d, want %d", got, len(operations))
+	}
+}
+
+func TestNewBotInitializesBothHTTPClients(t *testing.T) {
+	bot := NewBot("token")
+	if bot.Token != "token" || bot.BaseURL != "https://api.telegram.org/bottoken/" {
+		t.Fatalf("unexpected bot identity/configuration: %#v", bot)
+	}
+	if bot.Client == nil || bot.PollClient == nil || bot.Client == bot.PollClient {
+		t.Fatal("NewBot must initialize distinct request and polling clients")
+	}
+	if bot.Client.Timeout != 30*time.Second || bot.PollClient.Timeout != 65*time.Second {
+		t.Fatalf("unexpected HTTP client timeouts: request=%s polling=%s", bot.Client.Timeout, bot.PollClient.Timeout)
+	}
+}
+
+func TestFloodWaitHandlerContext(t *testing.T) {
+	base := context.Background()
+	if got := withFloodWaitHandler(base, nil); got != base {
+		t.Fatal("nil FloodWait handler should preserve the original context")
+	}
+	handler := func(string, int, time.Time) {}
+	ctx := withFloodWaitHandler(base, handler)
+	got, ok := ctx.Value(floodWaitHandlerKey{}).(func(string, int, time.Time))
+	if !ok || got == nil {
+		t.Fatal("FloodWait handler was not attached to the context")
+	}
+}
+
+func TestUserFullNameHandlesNilAndLastName(t *testing.T) {
+	var missing *User
+	if got := missing.FullName(); got != "" {
+		t.Fatalf("nil User FullName() = %q, want empty string", got)
+	}
+	user := &User{FirstName: "Ada", LastName: "Lovelace"}
+	if got := user.FullName(); got != "Ada Lovelace" {
+		t.Fatalf("FullName() = %q, want Ada Lovelace", got)
 	}
 }
