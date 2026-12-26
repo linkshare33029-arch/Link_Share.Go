@@ -495,10 +495,14 @@ func (a *App) broadcastTimeout(tCtx context.Context, ownerID, chatID int64) {
 	defer cancel()
 	key := fmt.Sprintf("broadcast:%d", ownerID)
 	if a.Store.FindUIState(ctx, key) != nil {
-		a.cancelBroadcast(ctx, ownerID, chatID)
+		cancelled := a.cancelBroadcast(ctx, ownerID, chatID)
+		body := "<i>Broadcast process stopped because no message was received within 30 seconds.</i>"
+		if !cancelled {
+			body = "<i>The broadcast stopped in this session, but the cancellation checkpoint could not be confirmed. Please review it after storage is available.</i>"
+		}
 		if sent, err := a.Bot.SendMessage(ctx, SendMessageParams{
 			ChatID: chatID,
-			Text:   "<i>Broadcast process cancelled because no message was received within 30 seconds.</i>",
+			Text:   body,
 		}); err == nil && sent != nil {
 			a.trackOwnerPrompt(ctx, ownerID, chatID, sent.MessageID)
 		}
@@ -605,16 +609,26 @@ func (a *App) handleCancelCommand(ctx context.Context, msg *Message) {
 	}
 	text := "<i>No active broadcast task is running.</i>"
 	if hadTask || pending {
-		text = "<i>✨ Broadcast task cancelled. It will not resume automatically.</i>"
+		text = "<i>Broadcast cancellation requested.</i>"
 	}
 	sent, err := a.Bot.SendMessage(ctx, SendMessageParams{ChatID: chatID, Text: text})
 	if err != nil || sent == nil {
 		return
 	}
-	a.trackOwnerPrompt(ctx, ownerID, chatID, sent.MessageID)
 	if hadTask || pending {
-		a.cancelBroadcast(ctx, ownerID, chatID)
+		if a.cancelBroadcast(ctx, ownerID, chatID) {
+			text = "<i>✨ Broadcast task cancelled. It will not resume automatically.</i>"
+		} else {
+			text = "<i>Broadcast stopped in this session, but the cancellation checkpoint could not be confirmed. Please retry when storage is available.</i>"
+		}
+		_ = a.Bot.EditMessageText(ctx, EditMessageTextParams{
+			ChatID:             chatID,
+			MessageID:          sent.MessageID,
+			Text:               text,
+			LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
+		})
 	}
+	a.trackOwnerPrompt(ctx, ownerID, chatID, sent.MessageID)
 	a.finishOwnerCommandAfterResponse(ctx, msg, cleanup, ownerMessageRef{
 		ChatID: chatID, MessageID: sent.MessageID,
 	})
