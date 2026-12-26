@@ -119,3 +119,85 @@ func TestShouldRefreshChatMetaRateLimit(t *testing.T) {
 		t.Fatal("metadata refresh should be allowed after the cooldown")
 	}
 }
+
+func TestStoreChatCachesStayConsistentAndReturnCopies(t *testing.T) {
+	username := "public_channel"
+	store := &Store{
+		chatsByCode: map[string]ChatDoc{
+			"code": {ChatID: -100123, Code: "code", Title: "Old title"},
+		},
+		chatsByChatID: map[int64]ChatDoc{
+			-100123: {ChatID: -100123, Code: "code", Title: "Old title"},
+		},
+		chatsOrdered: []ChatDoc{{ChatID: -100123, Code: "code", Title: "Old title"}},
+	}
+
+	store.UpdateCachedChatMeta("code", "New title", &username, false)
+	byCode, ok := store.GetChatByCodeCached("code")
+	if !ok || byCode.Title != "New title" || byCode.Username == nil || *byCode.Username != username || byCode.IsPrivate {
+		t.Fatalf("code cache was not updated consistently: %#v, found=%v", byCode, ok)
+	}
+	byID, ok := store.GetChatByChatIDCached(-100123)
+	if !ok || byID.Title != "New title" {
+		t.Fatalf("chat ID cache was not updated consistently: %#v, found=%v", byID, ok)
+	}
+
+	list := store.GetActiveChatsCached()
+	if len(list) != 1 || list[0].Title != "New title" {
+		t.Fatalf("ordered cache was not updated: %#v", list)
+	}
+	list[0].Title = "caller mutation"
+	if got := store.GetActiveChatsCached()[0].Title; got != "New title" {
+		t.Fatalf("GetActiveChatsCached exposed its internal slice: %q", got)
+	}
+	store.UpdateCachedChatMeta("missing", "ignored", nil, true)
+	if got := store.GetActiveChatsCached()[0].Title; got != "New title" {
+		t.Fatalf("updating an unknown code changed the cache: %q", got)
+	}
+}
+
+func TestStoreCacheGettersHandleMissingEntries(t *testing.T) {
+	store := &Store{
+		chatsByCode:   map[string]ChatDoc{},
+		chatsByChatID: map[int64]ChatDoc{},
+	}
+	if _, ok := store.GetChatByCodeCached("missing"); ok {
+		t.Fatal("missing code unexpectedly found")
+	}
+	if _, ok := store.GetChatByChatIDCached(-1001); ok {
+		t.Fatal("missing chat ID unexpectedly found")
+	}
+	if got := store.GetActiveChatsCached(); len(got) != 0 {
+		t.Fatalf("empty active chat cache returned %d entries", len(got))
+	}
+}
+
+func TestInvalidateConfigCaches(t *testing.T) {
+	post := defaultPostConfig()
+	start := StartConfig{ID: StartConfigID}
+	store := &Store{postConfig: &post, startConfig: &start}
+	store.InvalidatePostConfig()
+	store.InvalidateStartConfig()
+	if store.postConfig != nil || store.startConfig != nil {
+		t.Fatal("config invalidation did not clear both cache entries")
+	}
+}
+
+func TestNormalizeNumbersHandlesNestedValues(t *testing.T) {
+	value := bson.M{
+		"integer": json.Number("42"),
+		"float":   json.Number("3.5"),
+		"nested": map[string]any{"integer": json.Number("7")},
+		"bson":    bson.M{"float": json.Number("2.25")},
+	}
+	normalizeNumbers(value)
+	if value["integer"] != int64(42) || value["float"] != float64(3.5) {
+		t.Fatalf("top-level numbers were not normalized: %#v", value)
+	}
+	if value["nested"].(bson.M)["integer"] != int64(7) {
+		t.Fatalf("nested map number was not normalized: %#v", value["nested"])
+	}
+	if value["bson"].(bson.M)["float"] != float64(2.25) {
+		t.Fatalf("nested BSON number was not normalized: %#v", value["bson"])
+	}
+}
