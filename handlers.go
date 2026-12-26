@@ -725,7 +725,7 @@ func (a *App) expireOneLink(taskCtx context.Context, key string, rec IssuedLink)
 			"<b>Chat ID:</b> <code>%d</code>\n"+
 			"<b>Invite:</b> <code>%s</code>\n"+
 			"<b>Error:</b> <code>%s</code>\n"+
-			"<b>Attempts:</b> 1 initial + 3 retries</i>",
+			"<b>Attempts:</b> 1 initial + %d retries</i>",
 		html.EscapeString(title),
 		rec.ChatID,
 		html.EscapeString(rec.InviteLink),
