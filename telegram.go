@@ -501,7 +501,7 @@ func (b *Bot) AnswerCallbackQuery(ctx context.Context, callbackID, text string, 
 	return b.call(ctx, "answerCallbackQuery", payload, nil)
 }
 
-func (b *Bot) GetChat(ctx context.Context, chatID int64) (*Chat, error) {
+func (b *Bot) GetChat(ctx context.Context, chatID any) (*Chat, error) {
 	var c Chat
 	if err := b.call(ctx, "getChat", map[string]any{"chat_id": chatID}, &c); err != nil {
 		return nil, err
