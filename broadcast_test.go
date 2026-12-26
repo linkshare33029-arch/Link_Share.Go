@@ -66,3 +66,38 @@ func TestLoadBroadcastRecipientsReadsMongoUsersDocument(t *testing.T) {
 		}
 	})
 }
+
+func TestUpdateBroadcastTaskRequiresAnActiveCheckpoint(t *testing.T) {
+	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
+	mt.Run("updates active checkpoint", func(mt *mtest.T) {
+		mt.AddMockResponses(mtest.CreateSuccessResponse(
+			bson.E{Key: "n", Value: 1},
+			bson.E{Key: "nModified", Value: 1},
+		))
+		app := &App{
+			Store:   &Store{BroadcastTasks: mt.Coll},
+			RootCtx: context.Background(),
+		}
+		task := &BroadcastTaskDoc{ID: "task-1", Status: "running", NextIndex: 2}
+		if err := app.updateBroadcastTask(task); err != nil {
+			t.Fatalf("updateBroadcastTask() error = %v", err)
+		}
+		if task.UpdatedAt.IsZero() {
+			t.Fatal("updateBroadcastTask() did not set UpdatedAt")
+		}
+	})
+	mt.Run("does not overwrite a cancelled checkpoint", func(mt *mtest.T) {
+		mt.AddMockResponses(mtest.CreateSuccessResponse(
+			bson.E{Key: "n", Value: 0},
+			bson.E{Key: "nModified", Value: 0},
+		))
+		app := &App{
+			Store:   &Store{BroadcastTasks: mt.Coll},
+			RootCtx: context.Background(),
+		}
+		task := &BroadcastTaskDoc{ID: "task-2", Status: "running"}
+		if err := app.updateBroadcastTask(task); err == nil {
+			t.Fatal("updateBroadcastTask() unexpectedly updated a missing/cancelled checkpoint")
+		}
+	})
+}
