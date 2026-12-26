@@ -1806,19 +1806,21 @@ func (a *App) handleHomePageNav(ctx context.Context, call *CallbackQuery, pageSt
 	}
 }
 
-func pickerReplyKeyboard() *ReplyKeyboardMarkup {
+func pickerReplyKeyboard() (*ReplyKeyboardMarkup, int64, int64) {
+	channelRequestID := randomRequestID()
+	groupRequestID := randomRequestID()
 	userRights := &ChatAdministratorRights{
 		CanManageChat: true,
 	}
 	botRights := &ChatAdministratorRights{
 		CanInviteUsers: true,
 	}
-	return &ReplyKeyboardMarkup{
+	markup := &ReplyKeyboardMarkup{
 		Keyboard: [][]KeyboardButton{{
 			{
 				Text: "Cʜᴀɴɴᴇʟ",
 				RequestChat: &KeyboardButtonRequestChat{
-					RequestID:               randomRequestID(),
+					RequestID:               channelRequestID,
 					ChatIsChannel:           true,
 					UserAdministratorRights: userRights,
 					BotAdministratorRights:  botRights,
@@ -1829,7 +1831,7 @@ func pickerReplyKeyboard() *ReplyKeyboardMarkup {
 			{
 				Text: "Gʀᴏᴜᴘ",
 				RequestChat: &KeyboardButtonRequestChat{
-					RequestID:               randomRequestID(),
+					RequestID:               groupRequestID,
 					ChatIsChannel:           false,
 					UserAdministratorRights: userRights,
 					BotAdministratorRights:  botRights,
@@ -1841,6 +1843,12 @@ func pickerReplyKeyboard() *ReplyKeyboardMarkup {
 		ResizeKeyboard:  true,
 		OneTimeKeyboard: true,
 	}
+	return markup, channelRequestID, groupRequestID
+}
+
+func isCurrentPickerRequest(state *UIStateDoc, requestID int64) bool {
+	return state != nil && requestID > 0 &&
+		(requestID == state.ChannelRequestID || requestID == state.GroupRequestID)
 }
 
 func (a *App) handleAddMenu(ctx context.Context, call *CallbackQuery) {
@@ -1874,10 +1882,11 @@ func (a *App) handleAddMenu(ctx context.Context, call *CallbackQuery) {
 	}
 	a.Store.UpsertUIState(ctx, fmt.Sprintf("home:%d", call.Message.Chat.ID), bson.M{"message_id": call.Message.MessageID, "action": "add_picker"})
 	a.clearOwnerPrompt(ctx, call.From.ID)
+	keyboard, channelRequestID, groupRequestID := pickerReplyKeyboard()
 	prompt, err := a.Bot.SendMessage(ctx, SendMessageParams{
 		ChatID:      call.Message.Chat.ID,
 		Text:        "<i>Select a option below.👇</i>",
-		ReplyMarkup: pickerReplyKeyboard(),
+		ReplyMarkup: keyboard,
 	})
 	if err != nil {
 		return
@@ -1889,6 +1898,8 @@ func (a *App) handleAddMenu(ctx context.Context, call *CallbackQuery) {
 		"panel_message_id":         call.Message.MessageID,
 		"home_page":                homePage,
 		"back_callback":            parentBack,
+		"channel_request_id":       channelRequestID,
+		"group_request_id":         groupRequestID,
 		"extra_prompt_message_ids": []int64{},
 	})
 }
@@ -1917,10 +1928,11 @@ func (a *App) handleReplaceMenu(ctx context.Context, call *CallbackQuery, code s
 	}
 	a.Store.UpsertUIState(ctx, fmt.Sprintf("home:%d", call.Message.Chat.ID), bson.M{"message_id": call.Message.MessageID, "action": "replace_picker"})
 	a.clearOwnerPrompt(ctx, call.From.ID)
+	keyboard, channelRequestID, groupRequestID := pickerReplyKeyboard()
 	prompt, err := a.Bot.SendMessage(ctx, SendMessageParams{
 		ChatID:      call.Message.Chat.ID,
 		Text:        "<i>Select a option below.👇</i>",
-		ReplyMarkup: pickerReplyKeyboard(),
+		ReplyMarkup: keyboard,
 	})
 	if err != nil {
 		return
@@ -1933,6 +1945,8 @@ func (a *App) handleReplaceMenu(ctx context.Context, call *CallbackQuery, code s
 		"panel_message_id":         call.Message.MessageID,
 		"home_page":                homePage,
 		"back_callback":            parentBack,
+		"channel_request_id":       channelRequestID,
+		"group_request_id":         groupRequestID,
 		"extra_prompt_message_ids": []int64{},
 	})
 }
@@ -2134,6 +2148,10 @@ func (a *App) processChatSelection(ctx context.Context, msg *Message, chatID int
 	key := fmt.Sprintf("picker:%d", msg.From.ID)
 	state := a.Store.FindUIState(ctx, key)
 	if state == nil || msg.Chat.ID != state.PanelChatID {
+		return
+	}
+	if msg.ChatShared != nil && !isCurrentPickerRequest(state, msg.ChatShared.RequestID) {
+		_ = a.Bot.DeleteMessage(ctx, msg.Chat.ID, msg.MessageID)
 		return
 	}
 	_ = a.Bot.DeleteMessage(ctx, msg.Chat.ID, msg.MessageID)
