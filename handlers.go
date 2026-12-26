@@ -884,11 +884,10 @@ func (a *App) trackOwnerPrompt(ctx context.Context, ownerID, chatID, messageID i
 	if ownerID <= 0 || chatID == 0 || messageID == 0 {
 		return
 	}
-	a.Store.UpsertUIState(ctx, fmt.Sprintf("prompt:%d", ownerID), bson.M{
-		"action":                   "command_result",
-		"panel_chat_id":            chatID,
-		"prompt_message_id":        messageID,
-		"extra_prompt_message_ids": []int64{},
+	a.Store.UpsertUIState(ctx, fmt.Sprintf("result_prompt:%d", ownerID), bson.M{
+		"action":            "command_result",
+		"panel_chat_id":     chatID,
+		"prompt_message_id": messageID,
 	})
 }
 
@@ -897,6 +896,11 @@ func (a *App) clearOwnerPrompt(ctx context.Context, ownerID int64) {
 	pending := a.Store.FindUIState(ctx, key)
 	a.Store.DeleteUIState(ctx, key)
 	a.deletePromptMessages(ctx, pending)
+
+	resultKey := fmt.Sprintf("result_prompt:%d", ownerID)
+	resultPrompt := a.Store.FindUIState(ctx, resultKey)
+	a.Store.DeleteUIState(ctx, resultKey)
+	a.deletePromptMessages(ctx, resultPrompt)
 }
 
 type ownerMessageRef struct {
@@ -919,6 +923,7 @@ func (a *App) snapshotOwnerUI(ctx context.Context, chatID, ownerID int64) *owner
 		fmt.Sprintf("picker:%d", ownerID),
 		fmt.Sprintf("prompt:%d", ownerID),
 		fmt.Sprintf("start:%d", ownerID),
+		fmt.Sprintf("result_prompt:%d", ownerID),
 	}
 	loaded := a.Store.FindUIStates(ctx, keys)
 	cleanup := &ownerUICleanup{States: loaded}
@@ -967,6 +972,8 @@ func (a *App) snapshotOwnerUI(ctx context.Context, chatID, ownerID int64) *owner
 			for _, messageID := range state.ExtraPromptMessageIDs {
 				addPrompt(ownerMessageRef{ChatID: state.PanelChatID, MessageID: messageID})
 			}
+		case 6:
+			addPrompt(ownerMessageRef{ChatID: state.PanelChatID, MessageID: state.PromptMessageID})
 		}
 	}
 	return cleanup
