@@ -197,7 +197,6 @@ type Update struct {
 	Message       *Message           `json:"message,omitempty"`
 	ChannelPost   *Message           `json:"channel_post,omitempty"`
 	CallbackQuery *CallbackQuery     `json:"callback_query,omitempty"`
-	ChatMember    *ChatMemberUpdated `json:"chat_member,omitempty"`
 }
 
 type User struct {
@@ -297,13 +296,6 @@ type ChatMember struct {
 	User           *User  `json:"user"`
 	CanManageChat  bool   `json:"can_manage_chat,omitempty"`
 	CanInviteUsers bool   `json:"can_invite_users,omitempty"`
-}
-
-type ChatMemberUpdated struct {
-	Chat          *Chat           `json:"chat"`
-	From          *User           `json:"from"`
-	NewChatMember *ChatMember     `json:"new_chat_member"`
-	InviteLink    *ChatInviteLink `json:"invite_link,omitempty"`
 }
 
 type CopyTextButton struct {
