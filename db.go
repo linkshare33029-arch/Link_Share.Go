@@ -219,37 +219,37 @@ type UIStateDoc struct {
 }
 
 type BroadcastTaskDoc struct {
-	ID               string    `bson:"_id"`
-	OwnerID          int64     `bson:"owner_id"`
-	ChatID           int64     `bson:"chat_id"`
-	SourceChatID     int64     `bson:"source_chat_id"`
-	SourceMessageID  int64     `bson:"source_message_id"`
-	RecipientIDs     []int64   `bson:"recipient_ids"`
-	NextIndex        int       `bson:"next_index"`
-	Pin              bool      `bson:"pin"`
-	Delivered        int       `bson:"delivered"`
-	Failed           int       `bson:"failed"`
-	Pinned           int       `bson:"pinned"`
-	PinFailed        int       `bson:"pin_failed"`
-	Status           string    `bson:"status"`
-	Operation        string    `bson:"operation,omitempty"`
-	CurrentUserID    int64     `bson:"current_user_id,omitempty"`
-	CurrentMessageID int64     `bson:"current_message_id,omitempty"`
+	ID               string     `bson:"_id"`
+	OwnerID          int64      `bson:"owner_id"`
+	ChatID           int64      `bson:"chat_id"`
+	SourceChatID     int64      `bson:"source_chat_id"`
+	SourceMessageID  int64      `bson:"source_message_id"`
+	RecipientIDs     []int64    `bson:"recipient_ids"`
+	NextIndex        int        `bson:"next_index"`
+	Pin              bool       `bson:"pin"`
+	Delivered        int        `bson:"delivered"`
+	Failed           int        `bson:"failed"`
+	Pinned           int        `bson:"pinned"`
+	PinFailed        int        `bson:"pin_failed"`
+	Status           string     `bson:"status"`
+	Operation        string     `bson:"operation,omitempty"`
+	CurrentUserID    int64      `bson:"current_user_id,omitempty"`
+	CurrentMessageID int64      `bson:"current_message_id,omitempty"`
 	RetryAt          *time.Time `bson:"retry_at,omitempty"`
-	LastError        string    `bson:"last_error,omitempty"`
-	CreatedAt        time.Time `bson:"created_at"`
-	UpdatedAt        time.Time `bson:"updated_at"`
+	LastError        string     `bson:"last_error,omitempty"`
+	CreatedAt        time.Time  `bson:"created_at"`
+	UpdatedAt        time.Time  `bson:"updated_at"`
 }
 
 type Store struct {
-	Client   *mongo.Client
-	DB       *mongo.Database
-	Chats    *mongo.Collection
-	Settings *mongo.Collection
-	Issued   *mongo.Collection
-	UIState  *mongo.Collection
-	Users           *mongo.Collection
-	BroadcastTasks  *mongo.Collection
+	Client         *mongo.Client
+	DB             *mongo.Database
+	Chats          *mongo.Collection
+	Settings       *mongo.Collection
+	Issued         *mongo.Collection
+	UIState        *mongo.Collection
+	Users          *mongo.Collection
+	BroadcastTasks *mongo.Collection
 
 	// High-performance in-memory caches
 	cacheMu       sync.RWMutex
@@ -281,16 +281,16 @@ func NewStore(ctx context.Context, uri, dbName string) (*Store, error) {
 	}
 	db := client.Database(dbName)
 	s := &Store{
-		Client:        client,
-		DB:            db,
-		Chats:         db.Collection("chats"),
-		Settings:      db.Collection("settings"),
-		Issued:        db.Collection("issued_links"),
-		UIState:       db.Collection("owner_ui"),
+		Client:         client,
+		DB:             db,
+		Chats:          db.Collection("chats"),
+		Settings:       db.Collection("settings"),
+		Issued:         db.Collection("issued_links"),
+		UIState:        db.Collection("owner_ui"),
 		Users:          db.Collection("users"),
 		BroadcastTasks: db.Collection("broadcast_tasks"),
-		chatsByCode:   make(map[string]ChatDoc),
-		chatsByChatID: make(map[int64]ChatDoc),
+		chatsByCode:    make(map[string]ChatDoc),
+		chatsByChatID:  make(map[int64]ChatDoc),
 	}
 	if err := s.init(ctx); err != nil {
 		_ = client.Disconnect(ctx)
