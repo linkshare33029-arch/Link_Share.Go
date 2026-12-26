@@ -1658,12 +1658,14 @@ func (a *App) handleAddMenu(ctx context.Context, call *CallbackQuery) {
 	if settingsState != nil && settingsState.SettingsRoot {
 		backCallback = "allsettings:chatsroot"
 	}
-	a.editPanel(
+	if !a.editPanel(
 		ctx,
 		call.Message,
 		"<b><u>ADD CHAT</u></b>\n\n<i>Select the destination channel or group for this operation.</i>",
 		pickerPanelKeyboard(backCallback),
-	)
+	) {
+		return
+	}
 	prompt, err := a.Bot.SendMessage(ctx, SendMessageParams{
 		ChatID:      call.Message.Chat.ID,
 		Text:        "<i>Select a option below.👇</i>",
@@ -1694,12 +1696,14 @@ func (a *App) handleReplaceMenu(ctx context.Context, call *CallbackQuery, code s
 	}
 	panelBack := "chat:" + code
 	parentBack := "home"
-	a.editPanel(
+	if !a.editPanel(
 		ctx,
 		call.Message,
 		"<b><u>REPLACE CHAT</u></b>\n\n<i>Select the replacement channel or group. The existing deeplink will remain unchanged.</i>",
 		pickerPanelKeyboard(panelBack),
-	)
+	) {
+		return
+	}
 	prompt, err := a.Bot.SendMessage(ctx, SendMessageParams{
 		ChatID:      call.Message.Chat.ID,
 		Text:        "<i>Select a option below.👇</i>",
