@@ -427,3 +427,29 @@ func TestIsCurrentPickerRequestRejectsStaleAndUnknownIDs(t *testing.T) {
 		t.Fatal("nil picker state must reject all request IDs")
 	}
 }
+
+func TestPickerBackCallbackMustMatchItsFixedParent(t *testing.T) {
+	if isPickerBackCallback(nil, "home") {
+		t.Fatal("nil picker state cannot authorize a Back callback")
+	}
+	cases := []struct {
+		name     string
+		state    UIStateDoc
+		callback string
+		want     bool
+	}{
+		{name: "add from home", state: UIStateDoc{Action: "add_from_home"}, callback: "home", want: true},
+		{name: "add from chats root", state: UIStateDoc{Action: "add_from_chatsroot"}, callback: "allsettings:chatsroot", want: true},
+		{name: "replace", state: UIStateDoc{Action: "replace", TargetCode: "abc123"}, callback: "chat:abc123", want: true},
+		{name: "wrong parent", state: UIStateDoc{Action: "replace", TargetCode: "abc123"}, callback: "home", want: false},
+		{name: "wrong target", state: UIStateDoc{Action: "replace", TargetCode: "abc123"}, callback: "chat:other", want: false},
+		{name: "unknown picker action", state: UIStateDoc{Action: "unknown"}, callback: "home", want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isPickerBackCallback(&tc.state, tc.callback); got != tc.want {
+				t.Fatalf("isPickerBackCallback() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
