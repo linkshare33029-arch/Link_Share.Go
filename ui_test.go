@@ -287,3 +287,30 @@ func TestSettingsAndChatsRootKeyboardsHaveExpectedNavigation(t *testing.T) {
 		t.Fatalf("All Settings Back row is incorrect: %#v", root.InlineKeyboard)
 	}
 }
+
+func TestTruncateRunesBoundaries(t *testing.T) {
+	tests := []struct {
+		input string
+		max   int
+		want  string
+	}{
+		{input: "abc", max: 5, want: "abc"},
+		{input: "abc", max: 3, want: "abc"},
+		{input: "abcdef", max: 3, want: "abc"},
+		{input: "abc", max: 0, want: ""},
+	}
+	for _, tt := range tests {
+		if got := truncateRunes(tt.input, tt.max); got != tt.want {
+			t.Errorf("truncateRunes(%q, %d) = %q, want %q", tt.input, tt.max, got, tt.want)
+		}
+	}
+}
+
+func TestDetailKeyboardDefaultsBlankParent(t *testing.T) {
+	for _, parent := range []string{"", "   "} {
+		keyboard := detailKeyboard("code", parent)
+		if len(keyboard.InlineKeyboard) != 2 || keyboard.InlineKeyboard[1][0].CallbackData != "home" {
+			t.Errorf("detailKeyboard(%q) did not use the root Back target: %#v", parent, keyboard)
+		}
+	}
+}
