@@ -135,3 +135,54 @@ func TestCancelExpiryTaskCancelsAndRemovesTask(t *testing.T) {
 		t.Fatal("cancelExpiryTask did not cancel the task context")
 	}
 }
+
+func TestScheduleExpiryReplacesAndCancelsExistingTask(t *testing.T) {
+	root := context.Background()
+	oldCtx, oldCancel := context.WithCancel(root)
+	record := IssuedLink{ID: primitive.NewObjectID(), ExpiresAt: time.Now().Add(time.Hour)}
+	app := &App{
+		RootCtx:       root,
+		expiryCancels: map[string]context.CancelFunc{record.ID.Hex(): oldCancel},
+	}
+	app.scheduleExpiry(record)
+	if oldCtx.Err() == nil {
+		t.Fatal("scheduleExpiry did not cancel the previous task for the same link")
+	}
+	app.expiryMu.Lock()
+	_, exists := app.expiryCancels[record.ID.Hex()]
+	app.expiryMu.Unlock()
+	if !exists {
+		t.Fatal("scheduleExpiry did not register the replacement task")
+	}
+	app.cancelExpiryTask(record.ID.Hex())
+}
+
+func TestRestorePendingExpiriesSchedulesStoredLinks(t *testing.T) {
+	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
+	mt.Run("pending links", func(mt *mtest.T) {
+		id := primitive.NewObjectID()
+		expiresAt := time.Now().Add(time.Hour).UTC()
+		mt.AddMockResponses(mtest.CreateCursorResponse(0, "test.issued_links", mtest.FirstBatch, bson.D{
+			{Key: "_id", Value: id},
+			{Key: "invite_link", Value: "https://t.me/+pending"},
+			{Key: "chat_id", Value: int64(-100123)},
+			{Key: "expires_at", Value: expiresAt},
+			{Key: "revoked", Value: false},
+		}))
+		app := &App{
+			Store:         &Store{Issued: mt.Coll},
+			RootCtx:       context.Background(),
+			expiryCancels: make(map[string]context.CancelFunc),
+		}
+		if err := app.restorePendingExpiries(context.Background()); err != nil {
+			t.Fatalf("restorePendingExpiries() error = %v", err)
+		}
+		app.expiryMu.Lock()
+		_, exists := app.expiryCancels[id.Hex()]
+		app.expiryMu.Unlock()
+		if !exists {
+			t.Fatal("restorePendingExpiries did not schedule the stored invite")
+		}
+		app.cancelExpiryTask(id.Hex())
+	})
+}
