@@ -1441,7 +1441,9 @@ func (a *App) handleStartCfgCallback(ctx context.Context, call *CallbackQuery, a
 		} else {
 			_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "About disabled", false)
 		}
-		a.editPanel(ctx, call.Message, startSettingsBody(cfg), startSettingsKeyboard(backCallback))
+		if a.editPanel(ctx, call.Message, startSettingsBody(cfg), startSettingsKeyboard(backCallback)) {
+			a.clearOwnerPrompt(ctx, call.From.ID)
+		}
 		return
 	}
 
@@ -1499,7 +1501,9 @@ func (a *App) handleStartCfgCallback(ctx context.Context, call *CallbackQuery, a
 		a.Store.CleanupEmptyStartConfig(ctx)
 		cfg, _ = a.Store.GetStartConfig(ctx)
 		_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "✨ Successfully removed your bot start poster.", true)
-		a.editPanel(ctx, call.Message, "<b><u>MEDIA</u></b>\n\n<i>Include an image or GIF with your start message.</i>", startSubmenuKeyboard("media", cfg))
+		if a.editPanel(ctx, call.Message, "<b><u>MEDIA</u></b>\n\n<i>Include an image or GIF with your start message.</i>", startSubmenuKeyboard("media", cfg)) {
+			a.clearOwnerPrompt(ctx, call.From.ID)
+		}
 		return
 	}
 
@@ -1673,6 +1677,7 @@ func (a *App) handleAddMenu(ctx context.Context, call *CallbackQuery) {
 	) {
 		return
 	}
+	a.clearOwnerPrompt(ctx, call.From.ID)
 	prompt, err := a.Bot.SendMessage(ctx, SendMessageParams{
 		ChatID:      call.Message.Chat.ID,
 		Text:        "<i>Select a option below.👇</i>",
@@ -1715,6 +1720,7 @@ func (a *App) handleReplaceMenu(ctx context.Context, call *CallbackQuery, code s
 	) {
 		return
 	}
+	a.clearOwnerPrompt(ctx, call.From.ID)
 	prompt, err := a.Bot.SendMessage(ctx, SendMessageParams{
 		ChatID:      call.Message.Chat.ID,
 		Text:        "<i>Select a option below.👇</i>",
@@ -2087,7 +2093,9 @@ func (a *App) handleChatDetail(ctx context.Context, call *CallbackQuery, code st
 		backCallback = homeState.BackCallback
 	}
 	_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "", false)
-	a.editPanel(ctx, call.Message, chatDetailBody(item, deepLink), detailKeyboard(code, backCallback))
+	if a.editPanel(ctx, call.Message, chatDetailBody(item, deepLink), detailKeyboard(code, backCallback)) {
+		a.clearOwnerPrompt(ctx, call.From.ID)
+	}
 }
 
 func (a *App) handleSettingsCallback(ctx context.Context, call *CallbackQuery) {
@@ -2119,7 +2127,9 @@ func (a *App) handleCfgDefault(ctx context.Context, call *CallbackQuery) {
 		backCallback = "home"
 	}
 	_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "✨ ✅ Successfully reset all to defaults", false)
-	a.showSettings(ctx, call.Message, backCallback)
+	if a.showSettings(ctx, call.Message, backCallback) {
+		a.clearOwnerPrompt(ctx, call.From.ID)
+	}
 }
 
 func (a *App) handleCfgPrompt(ctx context.Context, call *CallbackQuery, action string) {
