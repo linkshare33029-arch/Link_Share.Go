@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestWebhookUpdateQueueAppliesBackpressure(t *testing.T) {
@@ -36,5 +38,26 @@ func TestWebhookWorkerLimitsAreBounded(t *testing.T) {
 	}
 	if maxWebhookUpdateBytes <= 0 {
 		t.Fatalf("invalid webhook body limit: %d", maxWebhookUpdateBytes)
+	}
+}
+
+func TestWebhookWorkersProcessQueuedUpdatesAndStop(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	queue := make(chan Update, 2)
+	var processed atomic.Int32
+	workersDone := startUpdateWorkers(ctx, queue, 2, func(Update) {
+		processed.Add(1)
+	})
+	queue <- Update{UpdateID: 1}
+	queue <- Update{UpdateID: 2}
+
+	deadline := time.Now().Add(time.Second)
+	for processed.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	workersDone.Wait()
+	if got := processed.Load(); got != 2 {
+		t.Fatalf("processed updates = %d, want 2", got)
 	}
 }
