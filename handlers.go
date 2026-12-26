@@ -2091,7 +2091,7 @@ func (a *App) handleCfgDefault(ctx context.Context, call *CallbackQuery) {
 }
 
 func (a *App) handleCfgPrompt(ctx context.Context, call *CallbackQuery, action string) {
-	a.clearOwnerPrompt(ctx, call.From.ID)
+	oldPrompt := a.Store.FindUIState(ctx, fmt.Sprintf("prompt:%d", call.From.ID))
 	prompts := map[string]string{
 		"media":   "<i>Send new media for the links post. Only GIF and picture are supported.</i>",
 		"caption": "<i>Send new caption for the Link Post.</i>",
@@ -2116,6 +2116,9 @@ func (a *App) handleCfgPrompt(ctx context.Context, call *CallbackQuery, action s
 			"prompt_message_id": prompt.MessageID,
 			"updated_at":        now,
 		})
+		if oldPrompt != nil && oldPrompt.PromptMessageID != 0 {
+			_ = a.Bot.DeleteMessage(ctx, oldPrompt.PanelChatID, oldPrompt.PromptMessageID)
+		}
 	}
 }
 
