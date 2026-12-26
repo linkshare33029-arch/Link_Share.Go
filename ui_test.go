@@ -77,3 +77,17 @@ func TestMainKeyboardPreservesDestinationNames(t *testing.T) {
 		t.Fatalf("chat title was reformatted: got %q", got)
 	}
 }
+
+func TestStartButtonControlsUseInternalSmallCaps(t *testing.T) {
+	keyboard := startButtonsKeyboard(StartConfig{})
+	if len(keyboard.InlineKeyboard) < 2 {
+		t.Fatalf("expected button rows and Back row: %#v", keyboard.InlineKeyboard)
+	}
+	for _, row := range keyboard.InlineKeyboard[:2] {
+		for _, button := range row {
+			if button.Text != smallCapsLabel(button.Text) {
+				t.Errorf("internal button label is not small-caps: %q", button.Text)
+			}
+		}
+	}
+}
