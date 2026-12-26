@@ -211,11 +211,12 @@ func (a *App) handleStart(ctx context.Context, msg *Message, code string) {
 			}
 		}
 		if !ok {
-			_, sendErr := a.Bot.SendMessage(ctx, SendMessageParams{
+			response, sendErr := a.Bot.SendMessage(ctx, SendMessageParams{
 				ChatID: msg.Chat.ID,
 				Text:   "<i>This link is invalid or no longer available.</i>",
 			})
 			if sendErr == nil && owner {
+				a.trackOwnerPrompt(ctx, msg.From.ID, msg.Chat.ID, response.MessageID)
 				a.cancelBroadcast(ctx, msg.From.ID, msg.Chat.ID)
 				a.finishOwnerCommandAfterResponse(ctx, msg, cleanup, ownerMessageRef{})
 			}
@@ -241,11 +242,14 @@ func (a *App) sendStartPage(ctx context.Context, msg *Message) bool {
 		log.Printf("Failed to load start config: %v", err)
 	}
 	if !cfg.IsEnabled() {
-		_, sendErr := a.Bot.SendMessage(ctx, SendMessageParams{
+		response, sendErr := a.Bot.SendMessage(ctx, SendMessageParams{
 			ChatID:         msg.Chat.ID,
 			Text:           "<i>This page is currently unavailable.</i>",
 			ProtectContent: protectContent,
 		})
+		if sendErr == nil && msg.From != nil && a.isOwner(msg.From.ID) && response != nil {
+			a.trackOwnerPrompt(ctx, msg.From.ID, msg.Chat.ID, response.MessageID)
+		}
 		return sendErr == nil
 	}
 
@@ -387,11 +391,14 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 		if isBadRequest(err) || isForbidden(err) {
 			errText = "<i>I couldn't create or send the invite. Please check that I'm an administrator with permission to invite users in that chat.</i>"
 		}
-		_, sendErr := a.Bot.SendMessage(ctx, SendMessageParams{
+		response, sendErr := a.Bot.SendMessage(ctx, SendMessageParams{
 			ChatID:         msg.Chat.ID,
 			Text:           errText,
 			ProtectContent: protectContent,
 		})
+		if sendErr == nil && msg.From != nil && a.isOwner(msg.From.ID) && response != nil {
+			a.trackOwnerPrompt(ctx, msg.From.ID, msg.Chat.ID, response.MessageID)
+		}
 		return sendErr == nil
 	}
 
@@ -541,11 +548,14 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 		if isBadRequest(sendErr) || isForbidden(sendErr) {
 			errText = "<i>I couldn't create or send the invite. Please check that I'm an administrator with permission to invite users in that chat.</i>"
 		}
-		_, promptErr := a.Bot.SendMessage(ctx, SendMessageParams{
+		response, promptErr := a.Bot.SendMessage(ctx, SendMessageParams{
 			ChatID:         msg.Chat.ID,
 			Text:           errText,
 			ProtectContent: protectContent,
 		})
+		if promptErr == nil && msg.From != nil && a.isOwner(msg.From.ID) && response != nil {
+			a.trackOwnerPrompt(ctx, msg.From.ID, msg.Chat.ID, response.MessageID)
+		}
 		return promptErr == nil
 	}
 
@@ -555,11 +565,14 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 		for _, deliveredMessage := range delivered {
 			_ = a.Bot.DeleteMessage(ctx, msg.Chat.ID, deliveredMessage.MessageID)
 		}
-		_, promptErr := a.Bot.SendMessage(ctx, SendMessageParams{
+		response, promptErr := a.Bot.SendMessage(ctx, SendMessageParams{
 			ChatID:         msg.Chat.ID,
 			Text:           "<i>Something went wrong while saving your invite. The link has been revoked. Please try again.</i>",
 			ProtectContent: protectContent,
 		})
+		if promptErr == nil && msg.From != nil && a.isOwner(msg.From.ID) && response != nil {
+			a.trackOwnerPrompt(ctx, msg.From.ID, msg.Chat.ID, response.MessageID)
+		}
 		return promptErr == nil
 	}
 	a.scheduleExpiry(record)
@@ -865,6 +878,18 @@ func (a *App) deletePromptMessages(ctx context.Context, pending *UIStateDoc) {
 		seen[messageID] = struct{}{}
 		_ = a.Bot.DeleteMessage(ctx, pending.PanelChatID, messageID)
 	}
+}
+
+func (a *App) trackOwnerPrompt(ctx context.Context, ownerID, chatID, messageID int64) {
+	if ownerID <= 0 || chatID == 0 || messageID == 0 {
+		return
+	}
+	a.Store.UpsertUIState(ctx, fmt.Sprintf("prompt:%d", ownerID), bson.M{
+		"action":                   "command_result",
+		"panel_chat_id":            chatID,
+		"prompt_message_id":        messageID,
+		"extra_prompt_message_ids": []int64{},
+	})
 }
 
 func (a *App) clearOwnerPrompt(ctx context.Context, ownerID int64) {
