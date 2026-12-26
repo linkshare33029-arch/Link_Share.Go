@@ -201,6 +201,7 @@ type IssuedLink struct {
 	RevokeAttempts  int                `bson:"revoke_attempts,omitempty"`
 	NextRevokeAt    *time.Time         `bson:"next_revoke_at,omitempty"`
 	LastRevokeError string             `bson:"last_revoke_error,omitempty"`
+	NotifiedOwnerIDs []int64           `bson:"notified_owner_ids,omitempty"`
 }
 
 type UIStateDoc struct {
