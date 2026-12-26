@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -216,5 +217,44 @@ func TestSameOwnerUIStateUsesStableMessageIdentity(t *testing.T) {
 				t.Fatalf("sameOwnerUIState() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestRandomSecretTokenAndRequestIDRanges(t *testing.T) {
+	token := randomSecretToken()
+	if len(token) != 43 {
+		t.Fatalf("randomSecretToken() length = %d, want 43", len(token))
+	}
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+	for _, char := range token {
+		if !strings.ContainsRune(alphabet, char) {
+			t.Fatalf("randomSecretToken() returned unsupported character %q", char)
+		}
+	}
+	for i := 0; i < 100; i++ {
+		id := randomRequestID()
+		if id <= 0 || id > 2_000_000_000 {
+			t.Fatalf("randomRequestID() = %d, want 1..2000000000", id)
+		}
+	}
+}
+
+func TestNewAppOwnerLookup(t *testing.T) {
+	owners := map[int64]bool{101: true, 202: true}
+	app := NewApp(context.Background(), &Bot{}, &Store{}, owners)
+	if !app.isOwner(101) || !app.isOwner(202) {
+		t.Fatal("configured owners were not recognized")
+	}
+	if app.isOwner(303) {
+		t.Fatal("unconfigured user was incorrectly recognized as an owner")
+	}
+}
+
+func TestRenderStartTextWithoutBotInfo(t *testing.T) {
+	if got := renderStartText(StartConfig{}, nil, nil); !strings.Contains(got, "✨ Welcome!") {
+		t.Fatalf("default text without bot information is unexpected: %q", got)
+	}
+	if got := renderStartText(StartConfig{Text: "Custom text"}, nil, nil); got != "Custom text" {
+		t.Fatalf("custom text without bot information = %q, want unchanged text", got)
 	}
 }
