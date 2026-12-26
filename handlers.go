@@ -671,16 +671,13 @@ func (a *App) expireOneLink(taskCtx context.Context, key string, rec IssuedLink)
 		if taskCtx.Err() != nil {
 			return
 		}
-		opCtx, cancel := context.WithTimeout(taskCtx, 15*time.Second)
 		var latest IssuedLink
-		err := a.Store.Issued.FindOne(opCtx, bson.M{"_id": rec.ID}).Decode(&latest)
+		err := a.Store.Issued.FindOne(taskCtx, bson.M{"_id": rec.ID}).Decode(&latest)
 		if err != nil {
-			cancel()
-			return // already deleted
+			return // already deleted or storage unavailable
 		}
-		if latest.Revoked || a.revokeRecord(opCtx, &latest) {
-			_, _ = a.Store.Issued.DeleteOne(opCtx, bson.M{"_id": rec.ID})
-			cancel()
+		if latest.Revoked || a.revokeRecord(taskCtx, &latest) {
+			_, _ = a.Store.Issued.DeleteOne(taskCtx, bson.M{"_id": rec.ID})
 			return
 		}
 		if latest.LastRevokeError != "" {
@@ -688,7 +685,6 @@ func (a *App) expireOneLink(taskCtx context.Context, key string, rec IssuedLink)
 		} else {
 			lastError = "Telegram did not confirm revocation; no API error text was returned."
 		}
-		cancel()
 		if attempt < 3 {
 			timer := time.NewTimer(30 * time.Second)
 			select {
