@@ -289,6 +289,7 @@ type ChatInviteLink struct {
 type ChatMember struct {
 	Status         string `json:"status"`
 	User           *User  `json:"user"`
+	CanManageChat  bool   `json:"can_manage_chat,omitempty"`
 	CanInviteUsers bool   `json:"can_invite_users,omitempty"`
 }
 
