@@ -35,12 +35,12 @@ type App struct {
 
 func NewApp(rootCtx context.Context, bot *Bot, store *Store, ownerIDs map[int64]bool) *App {
 	return &App{
-		Bot:              bot,
-		Store:            store,
-		OwnerIDs:         ownerIDs,
-		RootCtx:          rootCtx,
-		expiryCancels:    make(map[string]context.CancelFunc),
-		broadcastCancels: make(map[int64]context.CancelFunc),
+		Bot:               bot,
+		Store:             store,
+		OwnerIDs:          ownerIDs,
+		RootCtx:           rootCtx,
+		expiryCancels:     make(map[string]context.CancelFunc),
+		broadcastCancels:  make(map[int64]context.CancelFunc),
 		broadcastContexts: make(map[int64]context.Context),
 	}
 }

@@ -17,10 +17,10 @@ func TestTelegramCallRetriesAfterExactFloodWait(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusTooManyRequests)
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"ok": false,
-				"error_code": 429,
+				"ok":          false,
+				"error_code":  429,
 				"description": "Too Many Requests",
-				"parameters": map[string]any{"retry_after": 1},
+				"parameters":  map[string]any{"retry_after": 1},
 			})
 			return
 		}
@@ -53,10 +53,10 @@ func TestTelegramCallFloodWaitHonoursCancellation(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusTooManyRequests)
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"ok": false,
-			"error_code": 429,
+			"ok":          false,
+			"error_code":  429,
 			"description": "Too Many Requests",
-			"parameters": map[string]any{"retry_after": 5},
+			"parameters":  map[string]any{"retry_after": 5},
 		})
 	}))
 	defer server.Close()
