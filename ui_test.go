@@ -232,3 +232,58 @@ func TestDefaultStartAndAboutPanelsUseRequiredFormatting(t *testing.T) {
 		t.Fatalf("About text did not escape the bot name: %s", about)
 	}
 }
+
+func TestStartSubmenuKeyboardOptionsAndBack(t *testing.T) {
+	caption := startSubmenuKeyboard("caption", StartConfig{})
+	if len(caption.InlineKeyboard) != 3 {
+		t.Fatalf("caption submenu should contain Add/See, Default and Back rows: %#v", caption)
+	}
+	if caption.InlineKeyboard[0][0].CallbackData != "startcfg:caption_edit" ||
+		caption.InlineKeyboard[0][1].CallbackData != "startcfg:caption_show" {
+		t.Fatalf("caption submenu actions are incorrect: %#v", caption.InlineKeyboard[0])
+	}
+	if !strings.HasPrefix(caption.InlineKeyboard[0][0].Text, "✚ ") {
+		t.Fatalf("Add prefix missing: %q", caption.InlineKeyboard[0][0].Text)
+	}
+	if caption.InlineKeyboard[2][0].CallbackData != "startcfg:home" {
+		t.Fatalf("caption submenu Back target is incorrect: %#v", caption.InlineKeyboard[2])
+	}
+
+	mediaType := "photo"
+	media := startSubmenuKeyboard("media", StartConfig{MediaFileID: stringPtrForTest("file"), MediaType: &mediaType})
+	if len(media.InlineKeyboard) != 2 || len(media.InlineKeyboard[0]) != 2 {
+		t.Fatalf("media submenu should show Add and Remove when media exists: %#v", media)
+	}
+	if media.InlineKeyboard[0][1].CallbackData != "startcfg:media_remove" {
+		t.Fatalf("media Remove action missing: %#v", media.InlineKeyboard[0])
+	}
+}
+
+func stringPtrForTest(value string) *string {
+	return &value
+}
+
+func TestSettingsAndChatsRootKeyboardsHaveExpectedNavigation(t *testing.T) {
+	settings := settingsKeyboard("allsettings:home")
+	if len(settings.InlineKeyboard) != 3 {
+		t.Fatalf("settings panel should contain two setting rows and Back: %#v", settings)
+	}
+	if settings.InlineKeyboard[2][0].CallbackData != "allsettings:home" ||
+		!strings.HasPrefix(settings.InlineKeyboard[2][0].Text, "❮❮ ") {
+		t.Fatalf("settings Back button is incorrect: %#v", settings.InlineKeyboard[2])
+	}
+
+	chats := chatsRootKeyboard()
+	if len(chats.InlineKeyboard) != 2 || len(chats.InlineKeyboard[0]) != 2 {
+		t.Fatalf("Chats root should contain Added Chats/Add and Back: %#v", chats)
+	}
+	if chats.InlineKeyboard[0][1].Text != "✚ "+smallCapsLabel("Add") ||
+		chats.InlineKeyboard[1][0].CallbackData != "allsettings:home" {
+		t.Fatalf("Chats root buttons are incorrect: %#v", chats.InlineKeyboard)
+	}
+
+	root := allSettingsKeyboard(true)
+	if len(root.InlineKeyboard) != 3 || root.InlineKeyboard[2][0].CallbackData != "allsettings:back" {
+		t.Fatalf("All Settings Back row is incorrect: %#v", root.InlineKeyboard)
+	}
+}
