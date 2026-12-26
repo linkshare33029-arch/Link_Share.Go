@@ -257,6 +257,10 @@ func startButtonsKeyboard(cfg StartConfig) *InlineKeyboardMarkup {
 	return &InlineKeyboardMarkup{InlineKeyboard: rows}
 }
 
+func shouldShowAddChatButton(backCallback string) bool {
+	return backCallback != "allsettings:chats"
+}
+
 func mainKeyboard(items []ChatDoc, page int, backCallback string, showAdd bool) *InlineKeyboardMarkup {
 	totalPages := (len(items) + HomePageSize - 1) / HomePageSize
 	if totalPages < 1 {
