@@ -51,7 +51,6 @@ func TestParseBroadcastRecipientIDsHandlesEmptyInput(t *testing.T) {
 
 func TestLoadBroadcastRecipientsReadsMongoUsersDocument(t *testing.T) {
 	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
-	defer mt.Close()
 	mt.Run("stored recipient list", func(mt *mtest.T) {
 		mt.AddMockResponses(mtest.CreateCursorResponse(0, "test.users", mtest.FirstBatch, bson.D{
 			{Key: "_id", Value: "all"},
