@@ -50,5 +50,13 @@ jobs:
       - name: Report test coverage
         run: go tool cover -func=coverage.out
 
+      - name: Enforce minimum test coverage
+        run: |
+          go tool cover -func=coverage.out | awk '/^total:/ {
+            gsub(/%/, "", $3)
+            printf "Coverage: %.1f%% (minimum 30%%)\\n", $3
+            if ($3 < 30) exit 1
+          }'
+
       - name: Run go vet
         run: go vet ./...
