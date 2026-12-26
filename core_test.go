@@ -341,3 +341,15 @@ func TestPickerRequestIDsPersistAcrossUIStateBSONRoundTrip(t *testing.T) {
 		t.Fatal("restored picker request IDs must validate the active session")
 	}
 }
+
+func TestTelegramExpiryRoundsUpWithoutShorteningLifetime(t *testing.T) {
+	now := time.Date(2026, 12, 27, 1, 2, 3, 250_000_000, time.UTC)
+	got := telegramExpiryAfter(now, 2*time.Minute)
+	if got.Sub(now) < 2*time.Minute || got.Sub(now) >= 2*time.Minute+time.Second {
+		t.Fatalf("rounded expiry delta = %s, want [2m, 2m+1s)", got.Sub(now))
+	}
+	exact := time.Date(2026, 12, 27, 1, 2, 3, 0, time.UTC)
+	if got := telegramExpiryAfter(exact, 2*time.Minute); !got.Equal(exact.Add(2 * time.Minute)) {
+		t.Fatalf("exact-second expiry = %v, want %v", got, exact.Add(2*time.Minute))
+	}
+}
