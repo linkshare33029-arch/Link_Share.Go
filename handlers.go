@@ -2395,10 +2395,14 @@ func (a *App) handleOwnerInput(ctx context.Context, msg *Message) {
 			rejectInput("Button text is missing. Cancel and start again.")
 			return
 		}
-		_, _ = a.Store.Settings.UpdateOne(ctx, bson.M{"_id": StartConfigID}, bson.M{"$set": bson.M{
+		if _, updateErr := a.Store.Settings.UpdateOne(ctx, bson.M{"_id": StartConfigID}, bson.M{"$set": bson.M{
 			fmt.Sprintf("button%s_text", idx): pending.ButtonText,
 			fmt.Sprintf("button%s_url", idx):  rawURL,
-		}}, options.Update().SetUpsert(true))
+		}}, options.Update().SetUpsert(true)); updateErr != nil {
+			log.Printf("Could not save Start button %s: %v", idx, updateErr)
+			rejectInput("Could not save the button. Please try again.")
+			return
+		}
 		a.Store.InvalidateStartConfig()
 
 	case action == "start_caption":
@@ -2419,7 +2423,11 @@ func (a *App) handleOwnerInput(ctx context.Context, msg *Message) {
 			rejectInput(fmt.Sprintf("Caption is too long. Telegram allows %d characters here.", limit))
 			return
 		}
-		_, _ = a.Store.Settings.UpdateOne(ctx, bson.M{"_id": StartConfigID}, bson.M{"$set": bson.M{"text": val}}, options.Update().SetUpsert(true))
+		if _, updateErr := a.Store.Settings.UpdateOne(ctx, bson.M{"_id": StartConfigID}, bson.M{"$set": bson.M{"text": val}}, options.Update().SetUpsert(true)); updateErr != nil {
+			log.Printf("Could not save Start caption: %v", updateErr)
+			rejectInput("Could not save the Start caption. Please try again.")
+			return
+		}
 		a.Store.InvalidateStartConfig()
 
 	case action == "start_media":
@@ -2443,10 +2451,14 @@ func (a *App) handleOwnerInput(ctx context.Context, msg *Message) {
 			rejectInput("Media not changed: shorten the Start caption to 1024 characters first.")
 			return
 		}
-		_, _ = a.Store.Settings.UpdateOne(ctx, bson.M{"_id": StartConfigID}, bson.M{"$set": bson.M{
+		if _, updateErr := a.Store.Settings.UpdateOne(ctx, bson.M{"_id": StartConfigID}, bson.M{"$set": bson.M{
 			"media_type":    mediaType,
 			"media_file_id": fileID,
-		}}, options.Update().SetUpsert(true))
+		}}, options.Update().SetUpsert(true)); updateErr != nil {
+			log.Printf("Could not save Start media: %v", updateErr)
+			rejectInput("Could not save the Start media. Please try again.")
+			return
+		}
 		a.Store.InvalidateStartConfig()
 
 	case action == "caption":
@@ -2469,10 +2481,14 @@ func (a *App) handleOwnerInput(ctx context.Context, msg *Message) {
 			rejectInput(fmt.Sprintf("Caption is too long. Telegram allows up to %d characters.", limit))
 			return
 		}
-		_, _ = a.Store.Settings.UpdateOne(ctx, bson.M{"_id": "post"}, bson.M{"$set": bson.M{
+		if _, updateErr := a.Store.Settings.UpdateOne(ctx, bson.M{"_id": "post"}, bson.M{"$set": bson.M{
 			"caption":          val,
 			"caption_entities": rawEntitiesToBSON(entities),
-		}}, options.Update().SetUpsert(true))
+		}}, options.Update().SetUpsert(true)); updateErr != nil {
+			log.Printf("Could not save Links Post caption: %v", updateErr)
+			rejectInput("Could not save the Links Post caption. Please try again.")
+			return
+		}
 		a.Store.InvalidatePostConfig()
 
 	case action == "button":
@@ -2480,9 +2496,13 @@ func (a *App) handleOwnerInput(ctx context.Context, msg *Message) {
 			rejectInput("Please send button text between 1 and 64 characters.")
 			return
 		}
-		_, _ = a.Store.Settings.UpdateOne(ctx, bson.M{"_id": "post"}, bson.M{"$set": bson.M{
+		if _, updateErr := a.Store.Settings.UpdateOne(ctx, bson.M{"_id": "post"}, bson.M{"$set": bson.M{
 			"button": msg.Text,
-		}}, options.Update().SetUpsert(true))
+		}}, options.Update().SetUpsert(true)); updateErr != nil {
+			log.Printf("Could not save Links Post button text: %v", updateErr)
+			rejectInput("Could not save the Links Post button. Please try again.")
+			return
+		}
 		a.Store.InvalidatePostConfig()
 
 	case action == "media":
@@ -2506,10 +2526,14 @@ func (a *App) handleOwnerInput(ctx context.Context, msg *Message) {
 			rejectInput("Media not changed: shorten the post caption to 1024 characters first.")
 			return
 		}
-		_, _ = a.Store.Settings.UpdateOne(ctx, bson.M{"_id": "post"}, bson.M{"$set": bson.M{
+		if _, updateErr := a.Store.Settings.UpdateOne(ctx, bson.M{"_id": "post"}, bson.M{"$set": bson.M{
 			"media_type":    mediaType,
 			"media_file_id": fileID,
-		}}, options.Update().SetUpsert(true))
+		}}, options.Update().SetUpsert(true)); updateErr != nil {
+			log.Printf("Could not save Links Post media: %v", updateErr)
+			rejectInput("Could not save the Links Post media. Please try again.")
+			return
+		}
 		a.Store.InvalidatePostConfig()
 
 	default:
