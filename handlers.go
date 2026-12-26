@@ -27,6 +27,7 @@ type App struct {
 
 	expiryMu      sync.Mutex
 	expiryCancels map[string]context.CancelFunc
+	expiryContexts map[string]context.Context
 	pickerMu      sync.Mutex
 
 	broadcastMu       sync.Mutex
@@ -41,6 +42,7 @@ func NewApp(rootCtx context.Context, bot *Bot, store *Store, ownerIDs map[int64]
 		OwnerIDs:          ownerIDs,
 		RootCtx:           rootCtx,
 		expiryCancels:     make(map[string]context.CancelFunc),
+		expiryContexts:    make(map[string]context.Context),
 		broadcastCancels:  make(map[int64]context.CancelFunc),
 		broadcastContexts: make(map[int64]context.Context),
 	}
@@ -640,9 +642,13 @@ func (a *App) revokeRecord(ctx context.Context, rec *IssuedLink) bool {
 		log.Printf("Invite is already inactive: %v", err)
 	}
 	now := time.Now().UTC()
-	_, _ = a.Store.Issued.UpdateOne(ctx, bson.M{"_id": rec.ID}, bson.M{
+	if _, updateErr := a.Store.Issued.UpdateOne(ctx, bson.M{"_id": rec.ID}, bson.M{
 		"$set": bson.M{"revoked": true, "revoked_at": now},
-	})
+	}); updateErr != nil {
+		rec.LastRevokeError = fmt.Sprintf("Telegram revoke succeeded but the database could not record it: %v", updateErr)
+		log.Printf("Could not persist revoked invite for chat %d: %v", rec.ChatID, updateErr)
+		return false
+	}
 	return true
 }
 
@@ -652,6 +658,9 @@ func (a *App) cancelExpiryTask(key string) {
 		cancel()
 		delete(a.expiryCancels, key)
 	}
+	if a.expiryContexts != nil {
+		delete(a.expiryContexts, key)
+	}
 	a.expiryMu.Unlock()
 }
 
@@ -659,10 +668,17 @@ func (a *App) scheduleExpiry(rec IssuedLink) {
 	key := rec.ID.Hex()
 	taskCtx, cancel := context.WithCancel(a.RootCtx)
 	a.expiryMu.Lock()
+	if a.expiryCancels == nil {
+		a.expiryCancels = make(map[string]context.CancelFunc)
+	}
+	if a.expiryContexts == nil {
+		a.expiryContexts = make(map[string]context.Context)
+	}
 	if old, ok := a.expiryCancels[key]; ok {
 		old()
 	}
 	a.expiryCancels[key] = cancel
+	a.expiryContexts[key] = taskCtx
 	a.expiryMu.Unlock()
 
 	go a.expireOneLink(taskCtx, key, rec)
@@ -671,7 +687,10 @@ func (a *App) scheduleExpiry(rec IssuedLink) {
 func (a *App) expireOneLink(taskCtx context.Context, key string, rec IssuedLink) {
 	defer func() {
 		a.expiryMu.Lock()
-		delete(a.expiryCancels, key)
+		if current, ok := a.expiryContexts[key]; ok && current == taskCtx {
+			delete(a.expiryCancels, key)
+			delete(a.expiryContexts, key)
+		}
 		a.expiryMu.Unlock()
 	}()
 
@@ -692,11 +711,7 @@ func (a *App) expireOneLink(taskCtx context.Context, key string, rec IssuedLink)
 		if taskCtx.Err() != nil {
 			return
 		}
-		var latest IssuedLink
-		err := a.Store.Issued.FindOne(taskCtx, bson.M{"_id": rec.ID}).Decode(&latest)
-		if err != nil {
-			return // already deleted or storage unavailable
-		}
+		latest := rec
 		if latest.Revoked || a.revokeRecord(taskCtx, &latest) {
 			_, _ = a.Store.Issued.DeleteOne(taskCtx, bson.M{"_id": rec.ID})
 			return
@@ -1901,7 +1916,7 @@ func (a *App) handlePickerText(ctx context.Context, msg *Message) bool {
 		return false
 	}
 	state := a.Store.FindUIState(ctx, fmt.Sprintf("picker:%d", msg.From.ID))
-	if state == nil {
+	if state == nil || msg.Chat == nil || msg.Chat.ID != state.PanelChatID {
 		return false
 	}
 	chatID, username, err := chatPickerTarget(msg)
@@ -1928,7 +1943,7 @@ func (a *App) processChatSelection(ctx context.Context, msg *Message, chatID int
 	defer a.pickerMu.Unlock()
 	key := fmt.Sprintf("picker:%d", msg.From.ID)
 	state := a.Store.FindUIState(ctx, key)
-	if state == nil {
+	if state == nil || msg.Chat.ID != state.PanelChatID {
 		return
 	}
 	_ = a.Bot.DeleteMessage(ctx, msg.Chat.ID, msg.MessageID)
