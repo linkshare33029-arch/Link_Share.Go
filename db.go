@@ -197,7 +197,9 @@ type IssuedLink struct {
 	ExpiresAt       time.Time          `bson:"expires_at"`
 	Revoked         bool               `bson:"revoked"`
 	RevokedAt       *time.Time         `bson:"revoked_at,omitempty"`
-	LastRevokeError string             `bson:"-"`
+	RevokeAttempts  int                `bson:"revoke_attempts,omitempty"`
+	NextRevokeAt    *time.Time         `bson:"next_revoke_at,omitempty"`
+	LastRevokeError string             `bson:"last_revoke_error,omitempty"`
 }
 
 type UIStateDoc struct {
