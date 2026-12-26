@@ -1680,12 +1680,12 @@ func (a *App) handleAddMenu(ctx context.Context, call *CallbackQuery) {
 		return
 	}
 	a.Store.UpsertUIState(ctx, fmt.Sprintf("picker:%d", call.From.ID), bson.M{
-		"action":            pickerAction,
-		"prompt_message_id": prompt.MessageID,
-		"panel_chat_id":     call.Message.Chat.ID,
-		"panel_message_id":  call.Message.MessageID,
-		"home_page":         homePage,
-		"back_callback":     parentBack,
+		"action":                   pickerAction,
+		"prompt_message_id":        prompt.MessageID,
+		"panel_chat_id":            call.Message.Chat.ID,
+		"panel_message_id":         call.Message.MessageID,
+		"home_page":                homePage,
+		"back_callback":            parentBack,
 		"extra_prompt_message_ids": []int64{},
 	})
 }
@@ -1724,13 +1724,13 @@ func (a *App) handleReplaceMenu(ctx context.Context, call *CallbackQuery, code s
 		return
 	}
 	a.Store.UpsertUIState(ctx, fmt.Sprintf("picker:%d", call.From.ID), bson.M{
-		"action":            "replace",
-		"target_code":       code,
-		"prompt_message_id": prompt.MessageID,
-		"panel_chat_id":     call.Message.Chat.ID,
-		"panel_message_id":  call.Message.MessageID,
-		"home_page":         homePage,
-		"back_callback":     parentBack,
+		"action":                   "replace",
+		"target_code":              code,
+		"prompt_message_id":        prompt.MessageID,
+		"panel_chat_id":            call.Message.Chat.ID,
+		"panel_message_id":         call.Message.MessageID,
+		"home_page":                homePage,
+		"back_callback":            parentBack,
 		"extra_prompt_message_ids": []int64{},
 	})
 }
