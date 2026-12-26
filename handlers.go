@@ -1325,9 +1325,10 @@ func (a *App) handleAllSettingsNav(ctx context.Context, call *CallbackQuery, act
 		updated = a.editPanel(ctx, call.Message, chatsRootBody(), chatsRootKeyboard())
 		if updated {
 			a.Store.UpsertUIState(ctx, fmt.Sprintf("home:%d", chatID), bson.M{
-				"message_id":    call.Message.MessageID,
-				"page":          0,
-				"back_callback": "allsettings:chatsroot",
+				"message_id": call.Message.MessageID,
+				"page": 0,
+				"action": "chatsroot",
+				"back_callback": "allsettings:home",
 			})
 		}
 	case "addedchats":
@@ -1340,8 +1341,9 @@ func (a *App) handleAllSettingsNav(ctx context.Context, call *CallbackQuery, act
 		updated = a.editPanel(ctx, call.Message, homeText(), mainKeyboard(items, page, "allsettings:chats", false))
 		if updated {
 			a.Store.UpsertUIState(ctx, fmt.Sprintf("home:%d", chatID), bson.M{
-				"message_id":    call.Message.MessageID,
-				"page":          page,
+				"message_id": call.Message.MessageID,
+				"page": page,
+				"action": "addedchats",
 				"back_callback": "allsettings:chats",
 			})
 		}
@@ -1649,20 +1651,23 @@ func (a *App) handleAddMenu(ctx context.Context, call *CallbackQuery) {
 		}
 	}
 	homeState := a.Store.FindUIState(ctx, fmt.Sprintf("home:%d", call.Message.Chat.ID))
-	settingsState := a.Store.FindUIState(ctx, fmt.Sprintf("settings:%d", call.Message.Chat.ID))
 	homePage := 0
-	backCallback := "home"
+	panelBack := "home"
+	parentBack := ""
+	pickerAction := "add_from_home"
 	if homeState != nil {
 		homePage = homeState.Page
-	}
-	if settingsState != nil && settingsState.SettingsRoot {
-		backCallback = "allsettings:chatsroot"
+		parentBack = homeState.BackCallback
+		if homeState.Action == "chatsroot" {
+			panelBack = "allsettings:chatsroot"
+			pickerAction = "add_from_chatsroot"
+		}
 	}
 	if !a.editPanel(
 		ctx,
 		call.Message,
 		"<b><u>ADD CHAT</u></b>\n\n<i>Select the destination channel or group for this operation.</i>",
-		pickerPanelKeyboard(backCallback),
+		pickerPanelKeyboard(panelBack),
 	) {
 		return
 	}
@@ -1675,11 +1680,12 @@ func (a *App) handleAddMenu(ctx context.Context, call *CallbackQuery) {
 		return
 	}
 	a.Store.UpsertUIState(ctx, fmt.Sprintf("picker:%d", call.From.ID), bson.M{
+		"action": pickerAction,
 		"prompt_message_id": prompt.MessageID,
-		"panel_chat_id":     call.Message.Chat.ID,
-		"panel_message_id":  call.Message.MessageID,
-		"home_page":         homePage,
-		"back_callback":     backCallback,
+		"panel_chat_id": call.Message.Chat.ID,
+		"panel_message_id": call.Message.MessageID,
+		"home_page": homePage,
+		"back_callback": parentBack,
 	})
 }
 
@@ -1777,7 +1783,7 @@ func (a *App) restorePickerPanel(ctx context.Context, state *UIStateDoc, notice 
 			restoreBody = chatDetailBody(item, deepLink)
 			restoreMarkup = detailKeyboard(code, "home")
 		}
-	case state.BackCallback == "allsettings:chatsroot":
+	case state.Action == "add_from_chatsroot":
 		restoreBody = chatsRootBody()
 		restoreMarkup = chatsRootKeyboard()
 	default:
