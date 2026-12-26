@@ -68,6 +68,35 @@ func TestPanelBodyHeadingAndItalicBody(t *testing.T) {
 	}
 }
 
+
+func TestPanelBodiesMeetMinimumMeaningfulLength(t *testing.T) {
+	bot := &User{ID: 7, FirstName: "Nino", Username: "nino"}
+	cfg := StartConfig{}
+	commandBody, _, _ := commandsPage(0)
+	bodies := []string{
+		allSettingsBody(bot),
+		homeText(),
+		chatsRootBody(),
+		chatDetailBody(ChatDoc{Title: "Example"}, "https://t.me/nino?start=code"),
+		startSettingsBody(cfg),
+		startButtonsBody(cfg),
+		commandBody,
+	}
+	for i, body := range bodies {
+		if got := telegramHTMLLength(body); got < 48 {
+			t.Errorf("panel %d renders to %d characters; want at least 48 meaningful characters: %s", i, got, body)
+		}
+	}
+}
+
+func TestChatDetailBackUsesExactParent(t *testing.T) {
+	keyboard := detailKeyboard("code123", "allsettings:chats")
+	last := keyboard.InlineKeyboard[len(keyboard.InlineKeyboard)-1][0]
+	if last.CallbackData != "allsettings:chats" {
+		t.Fatalf("detail Back callback = %q, want exact parent", last.CallbackData)
+	}
+}
+
 func TestMainKeyboardPreservesDestinationNames(t *testing.T) {
 	keyboard := mainKeyboard([]ChatDoc{{Title: "Example Channel"}}, 0, "", false)
 	if len(keyboard.InlineKeyboard) != 1 || len(keyboard.InlineKeyboard[0]) != 1 {
