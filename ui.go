@@ -422,7 +422,9 @@ type ownerCmdEntry struct {
 
 var ownerCommandsList = []ownerCmdEntry{
 	{"/start", "Open the public Start page."},
-	{"/setttings", "Open all bot settings."},
+	{"/owner", "Open the owner panel."},
+	{"/admin", "Open the owner panel."},
+	{"/settings", "Open all bot settings."},
 	{"/set", "Configure the Links Post caption, media and button."},
 	{"/setstart", "Configure the Start page caption, media and buttons."},
 	{"/broadcast", "Broadcast a message to all saved users."},
