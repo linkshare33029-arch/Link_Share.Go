@@ -2080,7 +2080,7 @@ func (a *App) handleOwnerInput(ctx context.Context, msg *Message) {
 		if err := a.startBroadcastTask(ctx, &msgCopy, bState.ChatID, msg.From.ID, bState.Pin); err != nil {
 			_, _ = a.Bot.SendMessage(ctx, SendMessageParams{
 				ChatID: bState.ChatID,
-				Text: "<i>Could not start the broadcast task. Please try again.</i>",
+				Text:   "<i>Could not start the broadcast task. Please try again.</i>",
 			})
 		}
 		// Keep the source message intact: CopyMessage requires the original

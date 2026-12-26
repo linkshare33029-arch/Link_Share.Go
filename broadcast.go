@@ -49,18 +49,18 @@ func (a *App) updateBroadcastTask(task *BroadcastTaskDoc) error {
 	defer cancel()
 	_, err := a.Store.BroadcastTasks.UpdateOne(persistCtx, bson.M{"_id": task.ID}, bson.M{
 		"$set": bson.M{
-			"status": task.Status,
-			"operation": task.Operation,
-			"next_index": task.NextIndex,
-			"delivered": task.Delivered,
-			"failed": task.Failed,
-			"pinned": task.Pinned,
-			"pin_failed": task.PinFailed,
-			"current_user_id": task.CurrentUserID,
+			"status":             task.Status,
+			"operation":          task.Operation,
+			"next_index":         task.NextIndex,
+			"delivered":          task.Delivered,
+			"failed":             task.Failed,
+			"pinned":             task.Pinned,
+			"pin_failed":         task.PinFailed,
+			"current_user_id":    task.CurrentUserID,
 			"current_message_id": task.CurrentMessageID,
-			"retry_at": task.RetryAt,
-			"last_error": task.LastError,
-			"updated_at": task.UpdatedAt,
+			"retry_at":           task.RetryAt,
+			"last_error":         task.LastError,
+			"updated_at":         task.UpdatedAt,
 		},
 	})
 	return err
@@ -77,24 +77,24 @@ func (a *App) startBroadcastTask(ctx context.Context, sourceMsg *Message, chatID
 	if len(recipients) == 0 {
 		_, err := a.Bot.SendMessage(ctx, SendMessageParams{
 			ChatID: chatID,
-			Text: "<i>No users are saved in the users collection yet.</i>",
+			Text:   "<i>No users are saved in the users collection yet.</i>",
 		})
 		return err
 	}
 
 	now := time.Now().UTC()
 	task := BroadcastTaskDoc{
-		ID: broadcastTaskID(ownerID),
-		OwnerID: ownerID,
-		ChatID: chatID,
-		SourceChatID: sourceMsg.Chat.ID,
+		ID:              broadcastTaskID(ownerID),
+		OwnerID:         ownerID,
+		ChatID:          chatID,
+		SourceChatID:    sourceMsg.Chat.ID,
 		SourceMessageID: sourceMsg.MessageID,
-		ReplyMarkup: sourceMsg.ReplyMarkup,
-		RecipientIDs: recipients,
-		Pin: pin,
-		Status: "running",
-		CreatedAt: now,
-		UpdatedAt: now,
+		ReplyMarkup:     sourceMsg.ReplyMarkup,
+		RecipientIDs:    recipients,
+		Pin:             pin,
+		Status:          "running",
+		CreatedAt:       now,
+		UpdatedAt:       now,
 	}
 	if _, err := a.Store.BroadcastTasks.ReplaceOne(
 		ctx,
@@ -365,11 +365,11 @@ func (a *App) cancelBroadcast(ctx context.Context, ownerID, chatID int64) bool {
 	a.broadcastMu.Unlock()
 
 	taskResult, taskErr := a.Store.BroadcastTasks.UpdateOne(ctx, bson.M{
-		"_id": broadcastTaskID(ownerID),
+		"_id":    broadcastTaskID(ownerID),
 		"status": bson.M{"$in": bson.A{"running", "flood_wait", "copy_in_flight", "pin_in_flight"}},
 	}, bson.M{"$set": bson.M{
-		"status": "cancelled",
-		"retry_at": nil,
+		"status":     "cancelled",
+		"retry_at":   nil,
 		"last_error": "cancelled by owner",
 		"updated_at": time.Now().UTC(),
 	}})
@@ -405,7 +405,7 @@ func (a *App) broadcastTimeout(tCtx context.Context, ownerID, chatID int64) {
 		a.cancelBroadcast(ctx, ownerID, chatID)
 		_, _ = a.Bot.SendMessage(ctx, SendMessageParams{
 			ChatID: chatID,
-			Text: "<i>Broadcast process cancelled because no message was received within 30 seconds.</i>",
+			Text:   "<i>Broadcast process cancelled because no message was received within 30 seconds.</i>",
 		})
 	}
 }
@@ -441,7 +441,7 @@ func (a *App) beginBroadcast(ctx context.Context, msg *Message, pin bool) {
 		if err := a.startBroadcastTask(ctx, &replyCopy, chatID, ownerID, pin); err != nil {
 			_, _ = a.Bot.SendMessage(ctx, SendMessageParams{
 				ChatID: chatID,
-				Text: "<i>Could not start the broadcast task. Please try again.</i>",
+				Text:   "<i>Could not start the broadcast task. Please try again.</i>",
 			})
 		}
 	}
