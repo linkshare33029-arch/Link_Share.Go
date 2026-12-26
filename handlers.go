@@ -785,7 +785,7 @@ func (a *App) expireOneLink(taskCtx context.Context, key string, rec IssuedLink)
 		rec.RevokeAttempts++
 		rec.LastRevokeError = lastError
 		update := bson.M{"$set": bson.M{
-			"revoke_attempts":  rec.RevokeAttempts,
+			"revoke_attempts":   rec.RevokeAttempts,
 			"last_revoke_error": lastError,
 		}}
 		if rec.RevokeAttempts < totalAttempts {
