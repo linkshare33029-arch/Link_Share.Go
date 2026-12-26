@@ -143,8 +143,8 @@ func (a *App) runBroadcast(ctx context.Context, task BroadcastTaskDoc) {
 		a.broadcastMu.Unlock()
 	}()
 
-	floodCtx := withFloodWaitHandler(ctx, func(_ string, retryAfter int) {
-		retryAt := time.Now().UTC().Add(time.Duration(retryAfter) * time.Second)
+	floodCtx := withFloodWaitHandler(ctx, func(_ string, retryAfter int, receivedAt time.Time) {
+		retryAt := receivedAt.UTC().Add(time.Duration(retryAfter) * time.Second)
 		task.Status = "flood_wait"
 		task.RetryAt = &retryAt
 		if err := a.updateBroadcastTask(&task); err != nil {
