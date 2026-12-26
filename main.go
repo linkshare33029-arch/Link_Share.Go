@@ -165,7 +165,7 @@ func main() {
 	}
 	cancelStartup()
 
-	allowedUpdates := []string{"message", "channel_post", "callback_query", "chat_member", "chat_join_request"}
+	allowedUpdates := []string{"message", "channel_post", "callback_query", "chat_member"}
 	publicURL := strings.TrimRight(strings.TrimSpace(os.Getenv("RENDER_EXTERNAL_URL")), "/")
 	webhookSecret := strings.TrimSpace(os.Getenv("WEBHOOK_SECRET"))
 	if webhookSecret == "" {
@@ -266,8 +266,15 @@ func main() {
 					break
 				}
 				log.Printf("Polling error: %v", err)
-				time.Sleep(2 * time.Second)
-				continue
+				retryTimer := time.NewTimer(2 * time.Second)
+				select {
+				case <-rootCtx.Done():
+					retryTimer.Stop()
+					break
+				case <-retryTimer.C:
+					continue
+				}
+				break
 			}
 			for _, upd := range updates {
 				if upd.UpdateID >= offset {
