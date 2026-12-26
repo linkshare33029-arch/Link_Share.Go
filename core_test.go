@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func clearOwnerEnv(t *testing.T) {
@@ -147,5 +148,17 @@ func TestTelegramTextLengthCountsUTF16Units(t *testing.T) {
 	}
 	if got := telegramHTMLLength("<b>A😀</b>"); got != 3 {
 		t.Fatalf("telegramHTMLLength() = %d, want 3 UTF-16 units", got)
+	}
+}
+
+func TestInviteExpiryAndRetryPolicy(t *testing.T) {
+	if inviteLinkTTL != 2*time.Minute {
+		t.Fatalf("invite link lifetime = %s, want 2m", inviteLinkTTL)
+	}
+	if inviteRevokeRetryInterval != 30*time.Second {
+		t.Fatalf("invite revoke retry interval = %s, want 30s", inviteRevokeRetryInterval)
+	}
+	if inviteRevokeMaxRetries != 3 {
+		t.Fatalf("invite revoke retries = %d, want 3 retries after the initial attempt", inviteRevokeMaxRetries)
 	}
 }
