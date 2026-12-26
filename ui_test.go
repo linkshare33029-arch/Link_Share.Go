@@ -132,14 +132,14 @@ func TestStartConfigKeyboardKeepsOnlyValidExternalButtons(t *testing.T) {
 		Button3URL:   "https://docs.example.com",
 	}
 	keyboard := startConfigKeyboard(cfg)
-	if len(keyboard.InlineKeyboard) != 1 || len(keyboard.InlineKeyboard[0]) != 2 {
-		t.Fatalf("expected only two valid external buttons, got %#v", keyboard.InlineKeyboard)
+	if len(keyboard.InlineKeyboard) != 2 || len(keyboard.InlineKeyboard[0]) != 1 || len(keyboard.InlineKeyboard[1]) != 1 {
+		t.Fatalf("expected two rows containing the valid external buttons, got %#v", keyboard.InlineKeyboard)
 	}
 	if keyboard.InlineKeyboard[0][0].Text != "Visit Website" || keyboard.InlineKeyboard[0][0].URL != "https://example.com" {
 		t.Errorf("first external button was changed: %#v", keyboard.InlineKeyboard[0][0])
 	}
-	if keyboard.InlineKeyboard[0][1].Text != "Open Docs" || keyboard.InlineKeyboard[0][1].URL != "https://docs.example.com" {
-		t.Errorf("third external button was changed: %#v", keyboard.InlineKeyboard[0][1])
+	if keyboard.InlineKeyboard[1][0].Text != "Open Docs" || keyboard.InlineKeyboard[1][0].URL != "https://docs.example.com" {
+		t.Errorf("third external button was changed: %#v", keyboard.InlineKeyboard[1][0])
 	}
 }
 
