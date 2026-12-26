@@ -74,6 +74,15 @@ const (
 	inviteRevokeMaxRetries    = 3
 )
 
+func telegramExpiryAfter(now time.Time, ttl time.Duration) time.Time {
+	target := now.UTC().Add(ttl)
+	unix := target.Unix()
+	if target.Nanosecond() > 0 {
+		unix++
+	}
+	return time.Unix(unix, 0).UTC()
+}
+
 func inviteExpiryFromTelegram(requested time.Time, invite *ChatInviteLink) time.Time {
 	if invite != nil && invite.ExpireDate > 0 {
 		return time.Unix(invite.ExpireDate, 0).UTC()
@@ -375,9 +384,9 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 		cfg = defaultPostConfig()
 	}
 
-	// Telegram stores invite expiry at whole-second precision. Persist and schedule
-	// the exact same timestamp so revocation never starts late.
-	expiresAt := time.Unix(time.Now().UTC().Add(inviteLinkTTL).Unix(), 0).UTC()
+	// Telegram stores invite expiry at whole-second precision. Round up so the
+	// invite is never revoked before its full two-minute lifetime has elapsed.
+	expiresAt := telegramExpiryAfter(time.Now().UTC(), inviteLinkTTL)
 	inviteName := fmt.Sprintf("LS-%d", msg.From.ID)
 	if len(inviteName) > 32 {
 		inviteName = inviteName[:32]
@@ -881,33 +890,6 @@ func (a *App) expireOneLink(taskCtx context.Context, key string, rec IssuedLink)
 	_, _ = a.Store.Issued.DeleteOne(notifyCtx, bson.M{"_id": rec.ID})
 }
 
-func (a *App) handleChatMember(ctx context.Context, upd *ChatMemberUpdated) {
-	if upd == nil || upd.NewChatMember == nil || upd.Chat == nil {
-		return
-	}
-	switch upd.NewChatMember.Status {
-	case "member", "administrator", "creator":
-	default:
-		return
-	}
-
-	var rec IssuedLink
-	found := false
-	if upd.InviteLink != nil && upd.InviteLink.InviteLink != "" {
-		if err := a.Store.Issued.FindOne(ctx, bson.M{
-			"invite_link": upd.InviteLink.InviteLink,
-			"revoked":     false,
-		}).Decode(&rec); err == nil {
-			found = true
-		}
-	}
-	// Only revoke when Telegram identifies the exact invite link used. A
-	// user joining by another route must not invalidate an unrelated link.
-	if found && a.revokeRecord(ctx, &rec) {
-		a.cancelExpiryTask(rec.ID.Hex())
-		_, _ = a.Store.Issued.DeleteOne(ctx, bson.M{"_id": rec.ID})
-	}
-}
 
 // --- Owner UI Panel Helpers ---
 
