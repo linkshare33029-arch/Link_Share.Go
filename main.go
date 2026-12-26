@@ -73,10 +73,12 @@ func loadOwnerIDs() (map[int64]bool, error) {
 	return owners, nil
 }
 
-func randomSecretToken() string {
+func randomSecretToken() (string, error) {
 	b := make([]byte, 32)
-	_, _ = rand.Read(b)
-	return base64.RawURLEncoding.EncodeToString(b)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("generate webhook secret token: %w", err)
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
 func main() {
@@ -167,7 +169,10 @@ func main() {
 	publicURL := strings.TrimRight(strings.TrimSpace(os.Getenv("RENDER_EXTERNAL_URL")), "/")
 	webhookSecret := strings.TrimSpace(os.Getenv("WEBHOOK_SECRET"))
 	if webhookSecret == "" {
-		webhookSecret = randomSecretToken()
+		webhookSecret, err = randomSecretToken()
+		if err != nil {
+			log.Fatalf("Could not generate webhook secret: %v", err)
+		}
 	}
 	port := strings.TrimSpace(os.Getenv("PORT"))
 	if port == "" {
