@@ -911,9 +911,9 @@ func (a *App) finishOwnerCommand(ctx context.Context, msg *Message, oldPanelIDs 
 	wg.Wait()
 }
 
-func (a *App) editPanel(ctx context.Context, msg *Message, body string, markup *InlineKeyboardMarkup) {
+func (a *App) editPanel(ctx context.Context, msg *Message, body string, markup *InlineKeyboardMarkup) bool {
 	if msg == nil || msg.Chat == nil {
-		return
+		return false
 	}
 	err := a.Bot.EditMessageText(ctx, EditMessageTextParams{
 		ChatID:             msg.Chat.ID,
@@ -924,10 +924,15 @@ func (a *App) editPanel(ctx context.Context, msg *Message, body string, markup *
 	})
 	if err != nil && !isMessageNotModified(err) {
 		log.Printf("Panel edit failed: %v", err)
+		return false
 	}
+	return true
 }
 
-func (a *App) showStartSettings(ctx context.Context, msg *Message, backCallback string) {
+func (a *App) showStartSettings(ctx context.Context, msg *Message, backCallback string) bool {
+	if msg == nil || msg.Chat == nil {
+		return false
+	}
 	cfg, _ := a.Store.GetStartConfig(ctx)
 	body := startSettingsBody(cfg)
 	markup := startSettingsKeyboard(backCallback)
@@ -940,36 +945,50 @@ func (a *App) showStartSettings(ctx context.Context, msg *Message, backCallback 
 	}
 	if existing != nil && existing.MessageID != 0 {
 		err := a.Bot.EditMessageText(ctx, EditMessageTextParams{
-			ChatID:      msg.Chat.ID,
-			MessageID:   existing.MessageID,
-			Text:        body,
-			ReplyMarkup: markup,
+			ChatID:             msg.Chat.ID,
+			MessageID:          existing.MessageID,
+			Text:               body,
+			ReplyMarkup:        markup,
+			LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
 		})
 		if err == nil || isMessageNotModified(err) {
 			a.Store.UpsertUIState(ctx, panelKey, bson.M{"message_id": existing.MessageID})
 			a.Store.DeleteUIState(ctx, homeKey)
-			return
+			return true
 		}
-		log.Printf("Could not reuse previous owner panel; creating a replacement.")
+		log.Printf("Could not reuse previous owner panel: %v", err)
+		return false
 	}
 	sent, err := a.Bot.SendMessage(ctx, SendMessageParams{
-		ChatID:      msg.Chat.ID,
-		Text:        body,
-		ReplyMarkup: markup,
+		ChatID:             msg.Chat.ID,
+		Text:               body,
+		ReplyMarkup:        markup,
+		LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
 	})
-	if err == nil {
-		a.Store.UpsertUIState(ctx, panelKey, bson.M{"message_id": sent.MessageID})
-		a.Store.DeleteUIState(ctx, homeKey)
+	if err != nil {
+		return false
 	}
+	a.Store.UpsertUIState(ctx, panelKey, bson.M{"message_id": sent.MessageID})
+	a.Store.DeleteUIState(ctx, homeKey)
+	return true
 }
 
-func (a *App) showSettings(ctx context.Context, msg *Message, backCallback string) {
-	body := "<b><i>LINKS POST</i></b>\n\n<i>Edit caption, media, and button using the buttons below:</i>"
-	a.editPanel(ctx, msg, body, settingsKeyboard(backCallback))
+func (a *App) showSettings(ctx context.Context, msg *Message, backCallback string) bool {
+	if msg == nil || msg.Chat == nil {
+		return false
+	}
+	body := "<b><u>LINKS POST</u></b>\n\n<i>Customize the caption, media, and button for generated invite posts.</i>"
+	if !a.editPanel(ctx, msg, body, settingsKeyboard(backCallback)) {
+		return false
+	}
 	a.Store.UpsertUIState(ctx, fmt.Sprintf("settings:%d", msg.Chat.ID), bson.M{"message_id": msg.MessageID})
+	return true
 }
 
-func (a *App) renderHome(ctx context.Context, msg *Message, editExisting bool) {
+func (a *App) renderHome(ctx context.Context, msg *Message, editExisting bool) bool {
+	if msg == nil || msg.Chat == nil {
+		return false
+	}
 	items := a.Store.GetActiveChatsCached()
 	body := homeText()
 	homeKey := fmt.Sprintf("home:%d", msg.Chat.ID)
@@ -989,25 +1008,30 @@ func (a *App) renderHome(ctx context.Context, msg *Message, editExisting bool) {
 	}
 	if targetID != 0 {
 		err := a.Bot.EditMessageText(ctx, EditMessageTextParams{
-			ChatID:      msg.Chat.ID,
-			MessageID:   targetID,
-			Text:        body,
-			ReplyMarkup: markup,
+			ChatID:             msg.Chat.ID,
+			MessageID:          targetID,
+			Text:               body,
+			ReplyMarkup:        markup,
+			LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
 		})
 		if err == nil || isMessageNotModified(err) {
 			a.Store.UpsertUIState(ctx, homeKey, bson.M{"message_id": targetID})
-			return
+			return true
 		}
-		log.Printf("Could not edit saved home panel; sending a new one: %v", err)
+		log.Printf("Could not edit saved home panel: %v", err)
+		return false
 	}
 	sent, err := a.Bot.SendMessage(ctx, SendMessageParams{
-		ChatID:      msg.Chat.ID,
-		Text:        body,
-		ReplyMarkup: markup,
+		ChatID:             msg.Chat.ID,
+		Text:               body,
+		ReplyMarkup:        markup,
+		LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
 	})
-	if err == nil {
-		a.Store.UpsertUIState(ctx, homeKey, bson.M{"message_id": sent.MessageID})
+	if err != nil {
+		return false
 	}
+	a.Store.UpsertUIState(ctx, homeKey, bson.M{"message_id": sent.MessageID})
+	return true
 }
 
 func (a *App) refreshHomePanels(ctx context.Context) {
