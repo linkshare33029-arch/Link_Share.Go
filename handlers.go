@@ -1090,7 +1090,10 @@ func (a *App) showStartSettings(ctx context.Context, msg *Message, backCallback 
 			LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
 		})
 		if err == nil || isMessageNotModified(err) {
-			a.Store.UpsertUIState(ctx, panelKey, bson.M{"message_id": existing.MessageID})
+			a.Store.UpsertUIState(ctx, panelKey, bson.M{
+				"message_id":    existing.MessageID,
+				"settings_root": backCallback == "allsettings:home",
+			})
 			a.Store.DeleteUIState(ctx, homeKey)
 			return true
 		}
@@ -1106,7 +1109,10 @@ func (a *App) showStartSettings(ctx context.Context, msg *Message, backCallback 
 	if err != nil {
 		return false
 	}
-	a.Store.UpsertUIState(ctx, panelKey, bson.M{"message_id": sent.MessageID})
+	a.Store.UpsertUIState(ctx, panelKey, bson.M{
+		"message_id":    sent.MessageID,
+		"settings_root": backCallback == "allsettings:home",
+	})
 	a.Store.DeleteUIState(ctx, homeKey)
 	return true
 }
@@ -1297,7 +1303,10 @@ func (a *App) handleSetStartCommand(ctx context.Context, msg *Message) {
 	if err != nil {
 		return
 	}
-	a.Store.UpsertUIState(ctx, fmt.Sprintf("settings:%d", chatID), bson.M{"message_id": sent.MessageID})
+	a.Store.UpsertUIState(ctx, fmt.Sprintf("settings:%d", chatID), bson.M{
+		"message_id":    sent.MessageID,
+		"settings_root": false,
+	})
 	a.cancelBroadcast(ctx, ownerID, chatID)
 	a.finishOwnerCommandAfterResponse(ctx, msg, cleanup, ownerMessageRef{ChatID: chatID, MessageID: sent.MessageID})
 }
