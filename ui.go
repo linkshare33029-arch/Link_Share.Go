@@ -279,7 +279,7 @@ func mainKeyboard(items []ChatDoc, page int, backCallback string, showAdd bool) 
 	var row []InlineKeyboardButton
 	for _, item := range visible {
 		row = append(row, InlineKeyboardButton{
-			Text:         smallCapsLabel(truncateRunes(item.Title, 64)),
+			Text:         truncateRunes(item.Title, 64),
 			CallbackData: "chat:" + item.Code,
 		})
 		if len(row) == 2 {
