@@ -1509,11 +1509,20 @@ func (a *App) handleStartCfgCallback(ctx context.Context, call *CallbackQuery, a
 
 	if action == "about_toggle" {
 		enabled := !cfg.IsAboutEnabled()
+		var updateErr error
 		if enabled {
-			_, _ = a.Store.Settings.UpdateOne(ctx, bson.M{"_id": StartConfigID}, bson.M{"$unset": bson.M{"about_enabled": ""}})
+			_, updateErr = a.Store.Settings.UpdateOne(ctx, bson.M{"_id": StartConfigID}, bson.M{"$unset": bson.M{"about_enabled": ""}})
+		} else {
+			_, updateErr = a.Store.Settings.UpdateOne(ctx, bson.M{"_id": StartConfigID}, bson.M{"$set": bson.M{"about_enabled": false}}, options.Update().SetUpsert(true))
+		}
+		if updateErr != nil {
+			log.Printf("Could not update About visibility: %v", updateErr)
+			_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "Could not save this setting. Please try again.", true)
+			return
+		}
+		if enabled {
 			a.Store.CleanupEmptyStartConfig(ctx)
 		} else {
-			_, _ = a.Store.Settings.UpdateOne(ctx, bson.M{"_id": StartConfigID}, bson.M{"$set": bson.M{"about_enabled": false}}, options.Update().SetUpsert(true))
 			a.Store.InvalidateStartConfig()
 		}
 		cfg, _ = a.Store.GetStartConfig(ctx)
@@ -1559,7 +1568,11 @@ func (a *App) handleStartCfgCallback(ctx context.Context, call *CallbackQuery, a
 	}
 
 	if action == "caption_default" {
-		_, _ = a.Store.Settings.UpdateOne(ctx, bson.M{"_id": StartConfigID}, bson.M{"$unset": bson.M{"text": ""}})
+		if _, updateErr := a.Store.Settings.UpdateOne(ctx, bson.M{"_id": StartConfigID}, bson.M{"$unset": bson.M{"text": ""}}); updateErr != nil {
+			log.Printf("Could not reset Start caption: %v", updateErr)
+			_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "Could not restore the default caption. Please try again.", true)
+			return
+		}
 		a.Store.CleanupEmptyStartConfig(ctx)
 		cfg, _ = a.Store.GetStartConfig(ctx)
 		_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "✨ Successfully Restored to default.", true)
@@ -1578,7 +1591,11 @@ func (a *App) handleStartCfgCallback(ctx context.Context, call *CallbackQuery, a
 	}
 
 	if action == "media_remove" {
-		_, _ = a.Store.Settings.UpdateOne(ctx, bson.M{"_id": StartConfigID}, bson.M{"$unset": bson.M{"media_type": "", "media_file_id": ""}})
+		if _, updateErr := a.Store.Settings.UpdateOne(ctx, bson.M{"_id": StartConfigID}, bson.M{"$unset": bson.M{"media_type": "", "media_file_id": ""}}); updateErr != nil {
+			log.Printf("Could not remove Start media: %v", updateErr)
+			_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "Could not remove the Start media. Please try again.", true)
+			return
+		}
 		a.Store.CleanupEmptyStartConfig(ctx)
 		cfg, _ = a.Store.GetStartConfig(ctx)
 		_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "✨ Successfully removed your bot start poster.", true)
@@ -1610,10 +1627,14 @@ func (a *App) handleStartCfgCallback(ctx context.Context, call *CallbackQuery, a
 		}
 		lbl, u := cfg.Button(idx)
 		if strings.TrimSpace(lbl) != "" && strings.TrimSpace(u) != "" {
-			_, _ = a.Store.Settings.UpdateOne(ctx, bson.M{"_id": StartConfigID}, bson.M{"$unset": bson.M{
+			if _, updateErr := a.Store.Settings.UpdateOne(ctx, bson.M{"_id": StartConfigID}, bson.M{"$unset": bson.M{
 				fmt.Sprintf("button%d_text", idx): "",
 				fmt.Sprintf("button%d_url", idx):  "",
-			}})
+			}}); updateErr != nil {
+				log.Printf("Could not disable Start button %d: %v", idx, updateErr)
+				_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "Could not disable this button. Please try again.", true)
+				return
+			}
 			a.Store.InvalidateStartConfig()
 			cfg, _ = a.Store.GetStartConfig(ctx)
 			_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, fmt.Sprintf("Button %d disabled", idx), false)
@@ -2273,7 +2294,11 @@ func (a *App) handleSettingsCallback(ctx context.Context, call *CallbackQuery) {
 }
 
 func (a *App) handleCfgDefault(ctx context.Context, call *CallbackQuery) {
-	_, _ = a.Store.Settings.DeleteOne(ctx, bson.M{"_id": "post"})
+	if _, deleteErr := a.Store.Settings.DeleteOne(ctx, bson.M{"_id": "post"}); deleteErr != nil {
+		log.Printf("Could not reset Links Post settings: %v", deleteErr)
+		_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "Could not restore Links Post defaults. Please try again.", true)
+		return
+	}
 	a.Store.InvalidatePostConfig()
 	chatID := call.Message.Chat.ID
 	state := a.Store.FindUIState(ctx, fmt.Sprintf("settings:%d", chatID))
