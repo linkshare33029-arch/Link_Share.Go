@@ -860,6 +860,7 @@ func (a *App) snapshotOwnerUI(ctx context.Context, chatID, ownerID int64) *owner
 		fmt.Sprintf("commands:%d", chatID),
 		fmt.Sprintf("picker:%d", ownerID),
 		fmt.Sprintf("prompt:%d", ownerID),
+		fmt.Sprintf("start:%d", ownerID),
 	}
 	loaded := a.Store.FindUIStates(ctx, keys)
 	cleanup := &ownerUICleanup{States: loaded}
@@ -903,6 +904,8 @@ func (a *App) snapshotOwnerUI(ctx context.Context, chatID, ownerID int64) *owner
 			for _, messageID := range state.ExtraPromptMessageIDs {
 				addPrompt(ownerMessageRef{ChatID: state.PanelChatID, MessageID: messageID})
 			}
+		case 5:
+			addPanel(ownerMessageRef{ChatID: state.PanelChatID, MessageID: state.MessageID})
 		}
 	}
 	return cleanup
