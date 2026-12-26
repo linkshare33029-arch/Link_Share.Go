@@ -18,14 +18,14 @@
 
 ## Performance & Behavior Highlights
 
-- **Zero Idle Bandwidth (Render Free Tier Friendly):** No periodic background polling loops. Idle traffic is 0 bytes.
+- **Zero Idle Bandwidth (Render Free Tier Friendly):** Webhook-only operation; no long-polling fallback, periodic background polling, or TCP keepalive probes. Idle traffic is 0 bytes. The service requires Render's `RENDER_EXTERNAL_URL` and fails fast if it is missing.
 - **0 ms Deep-Link Lookup & User Tracking:** Active chats, Link Post config, Start config, and seen users are cached in RAM.
 - **Public vs Private Links and Expiry:**
   - Public chats receive normal single-use links (`member_limit: 1`); private chats receive approval-required join-request links (`creates_join_request: true`).
   - Both receive a **2-minute lifetime**. The bot never manually revokes a link before Telegram's returned expiry timestamp. It then makes **3 retries at 30-second intervals** after the initial attempt. Retry count, next retry time, and the last error are persisted in MongoDB so a restart does not reset the retry budget.
   - If all revoke attempts fail, the exact error, chat, and invite are reported to every owner. The database row is retained until all owner reports are delivered, then deleted.
   - Public/private changes are automatically synced passively from incoming chat updates and asynchronously on deeplink tap.
-- **Instant Webhook ACK:** Incoming webhook updates return `200 OK` immediately and run concurrently in goroutines over persistent HTTP/2 connections.
+- **Bounded Webhook Processing:** 8 workers and a 256-update queue cap memory use. Updates are acknowledged only after queue admission; when full, the service returns `503` so Telegram can retry. Webhook bodies are capped at 1 MiB.
 
 ## Render deployment defaults
 
