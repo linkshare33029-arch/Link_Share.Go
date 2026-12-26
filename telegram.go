@@ -40,10 +40,10 @@ func isMessageNotModified(err error) bool {
 
 // Bot is a high-performance HTTP/2 Telegram Bot API client.
 type Bot struct {
-	Token      string
-	BaseURL    string
-	Client     *http.Client
-	Me         *User
+	Token   string
+	BaseURL string
+	Client  *http.Client
+	Me      *User
 }
 
 func newTelegramDialer() *net.Dialer {
@@ -188,10 +188,10 @@ func (b *Bot) callWithClient(ctx context.Context, client *http.Client, method st
 // --- Core Telegram Types ---
 
 type Update struct {
-	UpdateID      int64              `json:"update_id"`
-	Message       *Message           `json:"message,omitempty"`
-	ChannelPost   *Message           `json:"channel_post,omitempty"`
-	CallbackQuery *CallbackQuery     `json:"callback_query,omitempty"`
+	UpdateID      int64          `json:"update_id"`
+	Message       *Message       `json:"message,omitempty"`
+	ChannelPost   *Message       `json:"channel_post,omitempty"`
+	CallbackQuery *CallbackQuery `json:"callback_query,omitempty"`
 }
 
 type User struct {
