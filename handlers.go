@@ -415,7 +415,7 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 		UserID:     msg.From.ID,
 		BotID:      a.Bot.Me.ID,
 		CreatedAt:  time.Now().UTC(),
-		ExpiresAt: expiresAt,
+		ExpiresAt:  expiresAt,
 		Revoked:    false,
 	}
 	insertResult := make(chan error, 1)
@@ -1245,7 +1245,7 @@ func (a *App) handleSetCommand(ctx context.Context, msg *Message) {
 		return
 	}
 	a.Store.UpsertUIState(ctx, fmt.Sprintf("settings:%d", chatID), bson.M{
-		"message_id":   sent.MessageID,
+		"message_id":    sent.MessageID,
 		"settings_root": false,
 	})
 	a.cancelBroadcast(ctx, ownerID, chatID)
@@ -1694,9 +1694,9 @@ func (a *App) handleStartCfgCallback(ctx context.Context, call *CallbackQuery, a
 	if err == nil {
 		now := time.Now().UTC()
 		a.Store.UpsertUIState(ctx, fmt.Sprintf("prompt:%d", call.From.ID), bson.M{
-			"action":            promptAction,
-			"panel_chat_id":     call.Message.Chat.ID,
-			"panel_message_id":  call.Message.MessageID,
+			"action":                   promptAction,
+			"panel_chat_id":            call.Message.Chat.ID,
+			"panel_message_id":         call.Message.MessageID,
 			"prompt_message_id":        prompt.MessageID,
 			"extra_prompt_message_ids": []int64{},
 			"updated_at":               now,
@@ -2367,7 +2367,7 @@ func (a *App) handleCfgPrompt(ctx context.Context, call *CallbackQuery, action s
 	if err == nil {
 		now := time.Now().UTC()
 		a.Store.UpsertUIState(ctx, fmt.Sprintf("prompt:%d", call.From.ID), bson.M{
-			"action":            action,
+			"action":                   action,
 			"panel_chat_id":     call.Message.Chat.ID,
 			"panel_message_id":  call.Message.MessageID,
 			"prompt_message_id":        prompt.MessageID,
@@ -2479,8 +2479,8 @@ func (a *App) handleOwnerInput(ctx context.Context, msg *Message) {
 		if err == nil {
 			a.deletePromptMessages(ctx, pending)
 			a.Store.UpsertUIState(ctx, pKey, bson.M{
-				"button_text":       textVal,
-				"action":            "start_button_url_" + idx,
+				"button_text":              textVal,
+				"action":                   "start_button_url_" + idx,
 				"prompt_message_id":        nextPrompt.MessageID,
 				"extra_prompt_message_ids": []int64{},
 			})
