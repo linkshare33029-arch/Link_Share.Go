@@ -392,22 +392,22 @@ func (s *Store) TrackUserAsync(userID int64) {
 				"id": bson.M{
 					"$let": bson.M{
 						"vars": bson.M{
-								"current": bson.M{"$ifNull": bson.A{"$id", ""}},
+							"current": bson.M{"$ifNull": bson.A{"$id", ""}},
 							"new_id":  value,
 							"ids": bson.M{"$map": bson.M{
 								"input": bson.M{"$split": bson.A{bson.M{"$ifNull": bson.A{"$id", ""}}, ","}},
 								"as":    "id",
-								"in":    bson.M{"$trim": bson.M{"input": "$id"}},
+								"in":    bson.M{"$trim": bson.M{"input": "$$id"}},
 							}},
 						},
 						"in": bson.M{
 							"$cond": bson.A{
-								bson.M{"$in": bson.A{"$new_id", "$ids"}},
-								"$current",
+								bson.M{"$in": bson.A{"$$new_id", "$$ids"}},
+								"$$current",
 								bson.M{
 									"$cond": bson.A{
 										bson.M{"$eq": bson.A{"$$current", ""}},
-										"$new_id",
+										"$$new_id",
 										bson.M{"$concat": bson.A{"$$current", ", ", "$$new_id"}},
 									},
 								},
