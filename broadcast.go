@@ -136,11 +136,13 @@ func (a *App) markBroadcastNeedsReview(task *BroadcastTaskDoc, err error) {
 	}
 	notifyCtx, cancel := context.WithCancel(a.RootCtx)
 	defer cancel()
-	_, _ = a.Bot.SendMessage(notifyCtx, SendMessageParams{
+	if sent, err := a.Bot.SendMessage(notifyCtx, SendMessageParams{
 		ChatID: task.ChatID,
 		Text: "<i>Broadcast paused because Telegram did not confirm the last operation. " +
 			"No automatic retry was made to avoid duplicate delivery. Review the last recipient before starting a new broadcast.</i>",
-	})
+	}); err == nil && sent != nil {
+		a.trackOwnerPrompt(notifyCtx, task.OwnerID, task.ChatID, sent.MessageID)
+	}
 }
 
 func (a *App) runBroadcastCopy(ctx context.Context, task *BroadcastTaskDoc) bool {
@@ -324,7 +326,9 @@ func (a *App) runBroadcast(ctx context.Context, task BroadcastTaskDoc) {
 	result += "</i>"
 	notifyCtx, cancel := context.WithCancel(a.RootCtx)
 	defer cancel()
-	_, _ = a.Bot.SendMessage(notifyCtx, SendMessageParams{ChatID: task.ChatID, Text: result})
+	if sent, err := a.Bot.SendMessage(notifyCtx, SendMessageParams{ChatID: task.ChatID, Text: result}); err == nil && sent != nil {
+		a.trackOwnerPrompt(notifyCtx, task.OwnerID, task.ChatID, sent.MessageID)
+	}
 }
 
 func (a *App) runBroadcastPin(ctx context.Context, task *BroadcastTaskDoc) bool {
@@ -452,10 +456,12 @@ func (a *App) broadcastTimeout(tCtx context.Context, ownerID, chatID int64) {
 	key := fmt.Sprintf("broadcast:%d", ownerID)
 	if a.Store.FindUIState(ctx, key) != nil {
 		a.cancelBroadcast(ctx, ownerID, chatID)
-		_, _ = a.Bot.SendMessage(ctx, SendMessageParams{
+		if sent, err := a.Bot.SendMessage(ctx, SendMessageParams{
 			ChatID: chatID,
 			Text:   "<i>Broadcast process cancelled because no message was received within 30 seconds.</i>",
-		})
+		}); err == nil && sent != nil {
+			a.trackOwnerPrompt(ctx, ownerID, chatID, sent.MessageID)
+		}
 	}
 }
 
@@ -474,7 +480,8 @@ func (a *App) beginBroadcast(ctx context.Context, msg *Message, pin bool) {
 				ChatID: chatID,
 				Text:   "<i>Could not start the broadcast task. Please try again.</i>",
 			})
-			if sendErr == nil {
+			if sendErr == nil && sent != nil {
+				a.trackOwnerPrompt(ctx, ownerID, chatID, sent.MessageID)
 				a.finishOwnerCommandAfterResponse(ctx, msg, cleanup, ownerMessageRef{
 					ChatID: chatID, MessageID: sent.MessageID,
 				})
@@ -485,7 +492,8 @@ func (a *App) beginBroadcast(ctx context.Context, msg *Message, pin bool) {
 			ChatID: chatID,
 			Text:   "<i>✨ Broadcast started successfully.</i>",
 		})
-		if sendErr == nil {
+		if sendErr == nil && sent != nil {
+			a.trackOwnerPrompt(ctx, ownerID, chatID, sent.MessageID)
 			a.finishOwnerCommandAfterResponse(ctx, msg, cleanup, ownerMessageRef{
 				ChatID: chatID, MessageID: sent.MessageID,
 			})
@@ -536,9 +544,10 @@ func (a *App) handleCancelCommand(ctx context.Context, msg *Message) {
 		text = "<i>✨ Broadcast task cancelled. It will not resume automatically.</i>"
 	}
 	sent, err := a.Bot.SendMessage(ctx, SendMessageParams{ChatID: chatID, Text: text})
-	if err != nil {
+	if err != nil || sent == nil {
 		return
 	}
+	a.trackOwnerPrompt(ctx, ownerID, chatID, sent.MessageID)
 	if hadTask || pending {
 		a.cancelBroadcast(ctx, ownerID, chatID)
 	}
