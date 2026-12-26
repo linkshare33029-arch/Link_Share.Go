@@ -1153,11 +1153,7 @@ func (a *App) renderHome(ctx context.Context, msg *Message, editExisting bool) b
 			LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
 		})
 		if err == nil || isMessageNotModified(err) {
-			action := ""
-			if backCallback == "allsettings:chats" {
-				action = "addedchats"
-			}
-			a.Store.UpsertUIState(ctx, homeKey, bson.M{"message_id": targetID, "action": action})
+			a.Store.UpsertUIState(ctx, homeKey, bson.M{"message_id": targetID, "action": homeActionForBackCallback(backCallback)})
 			return true
 		}
 		log.Printf("Could not edit saved home panel: %v", err)
@@ -1172,11 +1168,7 @@ func (a *App) renderHome(ctx context.Context, msg *Message, editExisting bool) b
 	if err != nil {
 		return false
 	}
-	action := ""
-	if backCallback == "allsettings:chats" {
-		action = "addedchats"
-	}
-	a.Store.UpsertUIState(ctx, homeKey, bson.M{"message_id": sent.MessageID, "action": action})
+	a.Store.UpsertUIState(ctx, homeKey, bson.M{"message_id": sent.MessageID, "action": homeActionForBackCallback(backCallback)})
 	return true
 }
 
@@ -1200,7 +1192,7 @@ func (a *App) refreshHomePanels(ctx context.Context) {
 		if err != nil {
 			continue
 		}
-		if panel.Action != "" && panel.Action != "addedchats" {
+		if !shouldRefreshHomePanel(panel.Action) {
 			continue
 		}
 		markup := mainKeyboard(items, panel.Page, panel.BackCallback, shouldShowAddChatButton(panel.BackCallback))
@@ -1993,7 +1985,7 @@ func (a *App) restorePickerPanel(ctx context.Context, ownerID int64, state *UISt
 			a.Store.GetActiveChatsCached(),
 			state.HomePage,
 			state.BackCallback,
-			state.BackCallback != "allsettings:chats",
+			shouldShowAddChatButton(state.BackCallback),
 		)
 	}
 	if err := a.Bot.EditMessageText(ctx, EditMessageTextParams{
@@ -2005,17 +1997,7 @@ func (a *App) restorePickerPanel(ctx context.Context, ownerID int64, state *UISt
 	}); err != nil && !isMessageNotModified(err) {
 		log.Printf("Could not restore parent panel after chat selection: %v", err)
 	} else {
-		action := ""
-		switch state.Action {
-		case "replace":
-			action = "detail"
-		case "add_from_chatsroot":
-			action = "chatsroot"
-		default:
-			if state.BackCallback == "allsettings:chats" {
-				action = "addedchats"
-			}
-		}
+		action := restoredHomeAction(state.Action, state.BackCallback)
 		a.Store.UpsertUIState(ctx, fmt.Sprintf("home:%d", state.PanelChatID), bson.M{
 			"message_id": state.PanelMessageID,
 			"action":     action,
