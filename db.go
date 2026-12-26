@@ -223,8 +223,9 @@ type BroadcastTaskDoc struct {
 	OwnerID          int64      `bson:"owner_id"`
 	ChatID           int64      `bson:"chat_id"`
 	SourceChatID     int64      `bson:"source_chat_id"`
-	SourceMessageID  int64      `bson:"source_message_id"`
-	RecipientIDs     []int64    `bson:"recipient_ids"`
+	SourceMessageID  int64                 `bson:"source_message_id"`
+	ReplyMarkup      *InlineKeyboardMarkup `bson:"reply_markup,omitempty"`
+	RecipientIDs     []int64                `bson:"recipient_ids"`
 	NextIndex        int        `bson:"next_index"`
 	Pin              bool       `bson:"pin"`
 	Delivered        int        `bson:"delivered"`
