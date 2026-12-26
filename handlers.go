@@ -2216,8 +2216,8 @@ func (a *App) handleOwnerInput(ctx context.Context, msg *Message) {
 		})
 		if err == nil {
 			a.Store.UpsertUIState(ctx, pKey, bson.M{
-				"button_text": textVal,
-				"action": "start_button_url_" + idx,
+				"button_text":       textVal,
+				"action":            "start_button_url_" + idx,
 				"prompt_message_id": nextPrompt.MessageID,
 			})
 			if pending.PromptMessageID != 0 {
