@@ -140,7 +140,7 @@ func TestRunBroadcastCopyMarksUncertainDeliveryForReview(t *testing.T) {
 
 		app := &App{
 			Bot:      &Bot{BaseURL: server.URL + "/botTOKEN/", Client: server.Client()},
-			Store:    &Store{BroadcastTasks: mt.Coll, UIStates: mt.Coll},
+			Store:    &Store{BroadcastTasks: mt.Coll, UIState: mt.Coll},
 			RootCtx:  context.Background(),
 			OwnerIDs: map[int64]bool{999: true},
 		}
