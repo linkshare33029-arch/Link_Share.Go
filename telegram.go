@@ -80,10 +80,10 @@ type ResponseParameters struct {
 }
 
 type apiResponse struct {
-	OK          bool               `json:"ok"`
-	Result      json.RawMessage    `json:"result"`
-	ErrorCode   int                `json:"error_code"`
-	Description string             `json:"description"`
+	OK          bool                `json:"ok"`
+	Result      json.RawMessage     `json:"result"`
+	ErrorCode   int                 `json:"error_code"`
+	Description string              `json:"description"`
 	Parameters  *ResponseParameters `json:"parameters,omitempty"`
 }
 
@@ -292,13 +292,13 @@ type InlineKeyboardMarkup struct {
 }
 
 type KeyboardButtonRequestChat struct {
-	RequestID              int64                    `json:"request_id"`
-	ChatIsChannel          bool                     `json:"chat_is_channel"`
+	RequestID               int64                    `json:"request_id"`
+	ChatIsChannel           bool                     `json:"chat_is_channel"`
 	UserAdministratorRights *ChatAdministratorRights `json:"user_administrator_rights,omitempty"`
 	BotAdministratorRights  *ChatAdministratorRights `json:"bot_administrator_rights,omitempty"`
 	BotIsMember             *bool                    `json:"bot_is_member,omitempty"`
-	RequestTitle           bool                     `json:"request_title,omitempty"`
-	RequestUsername        bool                     `json:"request_username,omitempty"`
+	RequestTitle            bool                     `json:"request_title,omitempty"`
+	RequestUsername         bool                     `json:"request_username,omitempty"`
 }
 
 type KeyboardButton struct {
