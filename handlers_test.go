@@ -208,9 +208,9 @@ func TestSendStartPageMediaAndTextBranches(t *testing.T) {
 		wantProtected bool
 	}{
 		{
-			name:        "text only",
-			config:      StartConfig{ID: StartConfigID, Text: "Welcome {user_name}"},
-			wantMethods: []string{"sendMessage"},
+			name:          "text only",
+			config:        StartConfig{ID: StartConfigID, Text: "Welcome {user_name}"},
+			wantMethods:   []string{"sendMessage"},
 			wantProtected: true,
 		},
 		{
@@ -218,7 +218,7 @@ func TestSendStartPageMediaAndTextBranches(t *testing.T) {
 			config: StartConfig{
 				ID: StartConfigID, Text: "Welcome", MediaType: stringPtrForTest("photo"), MediaFileID: stringPtrForTest("photo-id"),
 			},
-			wantMethods: []string{"sendPhoto"},
+			wantMethods:   []string{"sendPhoto"},
 			wantProtected: true,
 		},
 		{
@@ -226,7 +226,7 @@ func TestSendStartPageMediaAndTextBranches(t *testing.T) {
 			config: StartConfig{
 				ID: StartConfigID, Text: "Welcome", MediaType: stringPtrForTest("animation"), MediaFileID: stringPtrForTest("animation-id"),
 			},
-			wantMethods: []string{"sendAnimation"},
+			wantMethods:   []string{"sendAnimation"},
 			wantProtected: true,
 		},
 		{
@@ -234,7 +234,7 @@ func TestSendStartPageMediaAndTextBranches(t *testing.T) {
 			config: StartConfig{
 				ID: StartConfigID, Text: strings.Repeat("x", 1030), MediaType: stringPtrForTest("photo"), MediaFileID: stringPtrForTest("photo-id"),
 			},
-			wantMethods: []string{"sendPhoto", "sendMessage"},
+			wantMethods:   []string{"sendPhoto", "sendMessage"},
 			wantProtected: true,
 		},
 	}
