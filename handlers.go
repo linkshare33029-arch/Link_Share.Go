@@ -780,7 +780,19 @@ func (a *App) clearOwnerPrompt(ctx context.Context, ownerID int64) {
 	}
 }
 
-func (a *App) clearOwnerPanels(ctx context.Context, chatID, ownerID int64) []int64 {
+type ownerMessageRef struct {
+	ChatID    int64
+	MessageID int64
+}
+
+type ownerUICleanup struct {
+	States    map[string]*UIStateDoc
+	Panels    []ownerMessageRef
+	Prompts   []ownerMessageRef
+	HasPicker bool
+}
+
+func (a *App) snapshotOwnerUI(ctx context.Context, chatID, ownerID int64) *ownerUICleanup {
 	keys := []string{
 		fmt.Sprintf("home:%d", chatID),
 		fmt.Sprintf("settings:%d", chatID),
@@ -788,40 +800,92 @@ func (a *App) clearOwnerPanels(ctx context.Context, chatID, ownerID int64) []int
 		fmt.Sprintf("picker:%d", ownerID),
 		fmt.Sprintf("prompt:%d", ownerID),
 	}
-	saved := make([]*UIStateDoc, len(keys))
+	cleanup := &ownerUICleanup{States: make(map[string]*UIStateDoc, len(keys))}
 	var wg sync.WaitGroup
-	for i, k := range keys {
-		wg.Add(1)
-		go func(idx int, key string) {
-			defer wg.Done()
-			saved[idx] = a.Store.FindUIState(ctx, key)
-		}(i, k)
-	}
-	wg.Wait()
-
-	var oldPanelIDs []int64
-	for i := 0; i < 3; i++ {
-		if saved[i] != nil && saved[i].MessageID != 0 {
-			oldPanelIDs = append(oldPanelIDs, saved[i].MessageID)
-		}
-	}
-
-	for _, k := range keys {
+	for _, key := range keys {
 		wg.Add(1)
 		go func(key string) {
 			defer wg.Done()
-			a.Store.DeleteUIState(ctx, key)
-		}(k)
+			cleanup.States[key] = a.Store.FindUIState(ctx, key)
+		}(key)
 	}
 	wg.Wait()
 
-	if saved[3] != nil && saved[3].PromptMessageID != 0 {
-		_ = a.Bot.DeleteMessage(ctx, chatID, saved[3].PromptMessageID)
+	seenPanels := make(map[ownerMessageRef]bool)
+	seenPrompts := make(map[ownerMessageRef]bool)
+	addPanel := func(ref ownerMessageRef) {
+		if ref.ChatID != 0 && ref.MessageID != 0 && !seenPanels[ref] {
+			seenPanels[ref] = true
+			cleanup.Panels = append(cleanup.Panels, ref)
+		}
 	}
-	if saved[4] != nil && saved[4].PromptMessageID != 0 && saved[4].PanelChatID != 0 {
-		_ = a.Bot.DeleteMessage(ctx, saved[4].PanelChatID, saved[4].PromptMessageID)
+	addPrompt := func(ref ownerMessageRef) {
+		if ref.ChatID != 0 && ref.MessageID != 0 && !seenPrompts[ref] {
+			seenPrompts[ref] = true
+			cleanup.Prompts = append(cleanup.Prompts, ref)
+		}
 	}
-	return oldPanelIDs
+	for i, key := range keys {
+		state := cleanup.States[key]
+		if state == nil {
+			continue
+		}
+		switch i {
+		case 0, 1, 2:
+			addPanel(ownerMessageRef{ChatID: chatID, MessageID: state.MessageID})
+		case 3:
+			cleanup.HasPicker = state.PromptMessageID != 0
+			addPanel(ownerMessageRef{ChatID: state.PanelChatID, MessageID: state.PanelMessageID})
+			addPrompt(ownerMessageRef{ChatID: state.PanelChatID, MessageID: state.PromptMessageID})
+		case 4:
+			addPrompt(ownerMessageRef{ChatID: state.PanelChatID, MessageID: state.PromptMessageID})
+		}
+	}
+	return cleanup
+}
+
+func sameOwnerUIState(before, current *UIStateDoc) bool {
+	if before == nil || current == nil {
+		return false
+	}
+	return (before.MessageID != 0 && current.MessageID == before.MessageID) ||
+		(before.PromptMessageID != 0 && current.PromptMessageID == before.PromptMessageID)
+}
+
+func (a *App) finishOwnerCommandAfterResponse(ctx context.Context, msg *Message, cleanup *ownerUICleanup, keepPanel ownerMessageRef) {
+	if cleanup != nil {
+		if cleanup.HasPicker {
+			a.closeReplyKeyboard(ctx, msg.Chat.ID)
+		}
+		var wg sync.WaitGroup
+		deleteMessage := func(ref ownerMessageRef) {
+			if ref.MessageID == 0 || (ref.ChatID == keepPanel.ChatID && ref.MessageID == keepPanel.MessageID) {
+				return
+			}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_ = a.Bot.DeleteMessage(ctx, ref.ChatID, ref.MessageID)
+			}()
+		}
+		for _, ref := range cleanup.Prompts {
+			deleteMessage(ref)
+		}
+		for _, ref := range cleanup.Panels {
+			deleteMessage(ref)
+		}
+		wg.Wait()
+
+		for key, before := range cleanup.States {
+			current := a.Store.FindUIState(ctx, key)
+			if sameOwnerUIState(before, current) {
+				a.Store.DeleteUIState(ctx, key)
+			}
+		}
+	}
+	if msg != nil && msg.Chat != nil {
+		_ = a.Bot.DeleteMessage(ctx, msg.Chat.ID, msg.MessageID)
+	}
 }
 
 func (a *App) finishOwnerCommand(ctx context.Context, msg *Message, oldPanelIDs []int64, keepPanelID int64) {
