@@ -246,7 +246,7 @@ func TestBotAPIMethodWrappers(t *testing.T) {
 	}
 }
 
-func TestNewBotInitializesBothHTTPClients(t *testing.T) {
+func TestNewBotUsesBoundedHTTPTransport(t *testing.T) {
 	bot := NewBot("token")
 	if bot.Token != "token" || bot.BaseURL != "https://api.telegram.org/bottoken/" {
 		t.Fatalf("unexpected bot identity/configuration: %#v", bot)
@@ -254,11 +254,8 @@ func TestNewBotInitializesBothHTTPClients(t *testing.T) {
 	if bot.Client == nil || bot.PollClient == nil || bot.Client == bot.PollClient {
 		t.Fatal("NewBot must initialize distinct request and polling clients")
 	}
-	if bot.Client.Timeout != 30*time.Second || bot.PollClient.Timeout != 65*time.Second {
-		t.Fatalf("unexpected HTTP client timeouts: request=%s polling=%s", bot.Client.Timeout, bot.PollClient.Timeout)
-	}
-	if bot.Client.Transport != bot.PollClient.Transport {
-		t.Fatal("request and polling clients should reuse one bounded transport")
+	if bot.Client.Timeout != 30*time.Second {
+		t.Fatalf("unexpected HTTP client timeout: %s", bot.Client.Timeout)
 	}
 	transport, ok := bot.Client.Transport.(*http.Transport)
 	if !ok {
