@@ -195,3 +195,26 @@ func TestInviteAlreadyInactiveOnlyAcceptsKnownExpiredOrRevokedErrors(t *testing.
 		})
 	}
 }
+
+func TestSameOwnerUIStateUsesStableMessageIdentity(t *testing.T) {
+	tests := []struct {
+		name    string
+		before  *UIStateDoc
+		current *UIStateDoc
+		want    bool
+	}{
+		{name: "same panel", before: &UIStateDoc{MessageID: 10}, current: &UIStateDoc{MessageID: 10}, want: true},
+		{name: "same prompt", before: &UIStateDoc{PromptMessageID: 20}, current: &UIStateDoc{PromptMessageID: 20}, want: true},
+		{name: "panel replaced", before: &UIStateDoc{MessageID: 10}, current: &UIStateDoc{MessageID: 11}},
+		{name: "prompt replaced", before: &UIStateDoc{PromptMessageID: 20}, current: &UIStateDoc{PromptMessageID: 21}},
+		{name: "missing previous state", current: &UIStateDoc{MessageID: 10}},
+		{name: "missing current state", before: &UIStateDoc{MessageID: 10}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := sameOwnerUIState(tt.before, tt.current); got != tt.want {
+				t.Fatalf("sameOwnerUIState() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
