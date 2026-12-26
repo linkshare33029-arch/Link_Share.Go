@@ -896,26 +896,6 @@ func (a *App) finishOwnerCommandAfterResponse(ctx context.Context, msg *Message,
 	}
 }
 
-func (a *App) finishOwnerCommand(ctx context.Context, msg *Message, oldPanelIDs []int64, keepPanelID int64) {
-	var wg sync.WaitGroup
-	for _, oldID := range oldPanelIDs {
-		if oldID == keepPanelID || oldID == 0 {
-			continue
-		}
-		wg.Add(1)
-		go func(mid int64) {
-			defer wg.Done()
-			_ = a.Bot.DeleteMessage(ctx, msg.Chat.ID, mid)
-		}(oldID)
-	}
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		_ = a.Bot.DeleteMessage(ctx, msg.Chat.ID, msg.MessageID)
-	}()
-	wg.Wait()
-}
-
 func (a *App) editPanel(ctx context.Context, msg *Message, body string, markup *InlineKeyboardMarkup) bool {
 	if msg == nil || msg.Chat == nil {
 		return false
