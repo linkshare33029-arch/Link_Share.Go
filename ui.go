@@ -471,7 +471,7 @@ func commandsPage(page int) (string, *InlineKeyboardMarkup, int) {
 		rows = append(rows, nav)
 	}
 	rows = append(rows, []InlineKeyboardButton{{
-		Text: "❮❮ " + smallCapsLabel("Back"),
+		Text:         "❮❮ " + smallCapsLabel("Back"),
 		CallbackData: "allsettings:home",
 	}})
 	return body, &InlineKeyboardMarkup{InlineKeyboard: rows}, page

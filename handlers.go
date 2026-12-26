@@ -1325,8 +1325,8 @@ func (a *App) handleAllSettingsNav(ctx context.Context, call *CallbackQuery, act
 		updated = a.editPanel(ctx, call.Message, chatsRootBody(), chatsRootKeyboard())
 		if updated {
 			a.Store.UpsertUIState(ctx, fmt.Sprintf("home:%d", chatID), bson.M{
-				"message_id": call.Message.MessageID,
-				"page": 0,
+				"message_id":    call.Message.MessageID,
+				"page":          0,
 				"back_callback": "allsettings:chatsroot",
 			})
 		}
@@ -1340,8 +1340,8 @@ func (a *App) handleAllSettingsNav(ctx context.Context, call *CallbackQuery, act
 		updated = a.editPanel(ctx, call.Message, homeText(), mainKeyboard(items, page, "allsettings:chats", false))
 		if updated {
 			a.Store.UpsertUIState(ctx, fmt.Sprintf("home:%d", chatID), bson.M{
-				"message_id": call.Message.MessageID,
-				"page": page,
+				"message_id":    call.Message.MessageID,
+				"page":          page,
 				"back_callback": "allsettings:chats",
 			})
 		}
@@ -1369,7 +1369,7 @@ func (a *App) handleCommandsPageNav(ctx context.Context, call *CallbackQuery, pa
 	if a.editPanel(ctx, call.Message, body, markup) {
 		a.Store.UpsertUIState(ctx, fmt.Sprintf("commands:%d", call.Message.Chat.ID), bson.M{
 			"message_id": call.Message.MessageID,
-			"page": page,
+			"page":       page,
 		})
 		a.clearOwnerPrompt(ctx, call.From.ID)
 	}
@@ -1582,8 +1582,8 @@ func (a *App) handleHomePageNav(ctx context.Context, call *CallbackQuery, pageSt
 	}
 	if a.editPanel(ctx, call.Message, homeText(), mainKeyboard(items, page, backCallback, backCallback != "allsettings:chats")) {
 		a.Store.UpsertUIState(ctx, fmt.Sprintf("home:%d", chatID), bson.M{
-			"message_id": call.Message.MessageID,
-			"page": page,
+			"message_id":    call.Message.MessageID,
+			"page":          page,
 			"back_callback": backCallback,
 		})
 		a.clearOwnerPrompt(ctx, call.From.ID)
