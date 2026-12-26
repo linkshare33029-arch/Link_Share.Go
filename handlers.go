@@ -1705,7 +1705,7 @@ func (a *App) handleHomePageNav(ctx context.Context, call *CallbackQuery, pageSt
 
 func pickerReplyKeyboard() *ReplyKeyboardMarkup {
 	userRights := &ChatAdministratorRights{
-		CanManageChat: true,
+		CanManageChat:  true,
 		CanInviteUsers: true,
 	}
 	botRights := &ChatAdministratorRights{
