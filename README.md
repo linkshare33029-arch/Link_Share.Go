@@ -29,7 +29,7 @@
 
 ## Render deployment defaults
 
-This repository is a native Go web service. For a new service created from the included `render.yaml` Blueprint, Render receives explicit Go build and start commands. The application also exposes an optional `/health` endpoint for manual checks.
+This repository is a native Go web service. The included `render.yaml` Blueprint matches the existing `Link_Share.Go` Render service so it can be adopted instead of creating a duplicate. After the first Blueprint sync is reviewed and approved, it configures deploys to wait for CI checks and enables the `/health` endpoint for Render health checks.
 
 - Build: `go build -trimpath -ldflags="-s -w" -o link-share .`
 - Start: `./link-share`
