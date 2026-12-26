@@ -101,23 +101,48 @@ func (a *App) startBroadcastTask(ctx context.Context, sourceMsg *Message, chatID
 		CreatedAt:       now,
 		UpdatedAt:       now,
 	}
+
+	a.broadcastMu.Lock()
+	if _, active := a.broadcastCancels[ownerID]; active {
+		a.broadcastMu.Unlock()
+		return fmt.Errorf("another broadcast task is already active for this owner")
+	}
+	// Reconcile any persisted active checkpoint left by an earlier process before
+	// creating a new task. The owner lock prevents two concurrent starts racing.
+	_, err = a.Store.BroadcastTasks.UpdateMany(ctx, bson.M{
+		"owner_id": ownerID,
+		"status":   bson.M{"$in": bson.A{"running", "flood_wait", "copy_in_flight", "pin_in_flight"}},
+	}, bson.M{"$set": bson.M{
+		"status":     "cancelled",
+		"retry_at":   nil,
+		"last_error": "superseded by a new owner broadcast command",
+		"updated_at": now,
+	}})
+	if err != nil {
+		a.broadcastMu.Unlock()
+		return fmt.Errorf("could not reconcile the previous broadcast task: %w", err)
+	}
 	if _, err := a.Store.BroadcastTasks.ReplaceOne(
 		ctx,
 		bson.M{"_id": task.ID},
 		task,
 		options.Replace().SetUpsert(true),
 	); err != nil {
+		a.broadcastMu.Unlock()
 		return fmt.Errorf("could not save broadcast checkpoint: %w", err)
 	}
 
 	taskCtx, cancel := context.WithCancel(a.RootCtx)
-	a.broadcastMu.Lock()
-	if oldCancel, ok := a.broadcastCancels[ownerID]; ok {
-		oldCancel()
+	if a.broadcastCancels == nil {
+		a.broadcastCancels = make(map[int64]context.CancelFunc)
+	}
+	if a.broadcastContexts == nil {
+		a.broadcastContexts = make(map[int64]context.Context)
 	}
 	a.broadcastCancels[ownerID] = cancel
 	a.broadcastContexts[ownerID] = taskCtx
 	a.broadcastMu.Unlock()
+
 	go a.runBroadcast(taskCtx, task)
 	return nil
 }
@@ -372,6 +397,7 @@ func (a *App) restorePendingBroadcasts(ctx context.Context) error {
 		return err
 	}
 	defer cursor.Close(ctx)
+	restoredOwners := make(map[int64]struct{})
 
 	for cursor.Next(ctx) {
 		var task BroadcastTaskDoc
@@ -397,6 +423,11 @@ func (a *App) restorePendingBroadcasts(ctx context.Context) error {
 				continue
 			}
 		}
+		if _, alreadyRestored := restoredOwners[task.OwnerID]; alreadyRestored {
+			a.markBroadcastNeedsReview(&task, fmt.Errorf("multiple active broadcast checkpoints exist for this owner"))
+			continue
+		}
+		restoredOwners[task.OwnerID] = struct{}{}
 		taskCtx, cancel := context.WithCancel(a.RootCtx)
 		a.broadcastMu.Lock()
 		a.broadcastCancels[task.OwnerID] = cancel
@@ -414,7 +445,6 @@ func (a *App) cancelBroadcast(ctx context.Context, ownerID, chatID int64) bool {
 		delete(a.broadcastCancels, ownerID)
 		delete(a.broadcastContexts, ownerID)
 	}
-	a.broadcastMu.Unlock()
 
 	filter := bson.M{
 		"owner_id": ownerID,
@@ -432,6 +462,7 @@ func (a *App) cancelBroadcast(ctx context.Context, ownerID, chatID int64) bool {
 		_, taskErr = a.Store.BroadcastTasks.UpdateMany(retryCtx, filter, update)
 		retryCancel()
 	}
+	a.broadcastMu.Unlock()
 	if taskErr != nil {
 		log.Printf("Could not persist broadcast cancellation for owner %d: %v", ownerID, taskErr)
 		return false
