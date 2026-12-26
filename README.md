@@ -26,3 +26,15 @@
   - Both are revoked immediately as soon as 1 member joins (`chat_member`), and otherwise revoked **exact `expiry + 5 seconds`** after creation (with 3x retry + owner alert on failure).
   - Public <-> Private changes are automatically synced passively from incoming chat updates (0 API calls) and asynchronously on deeplink tap (30s cooldown, 0 ms hot-path delay) plus live error fallback.
 - **Instant Webhook ACK:** Incoming webhook updates return `200 OK` immediately and run concurrently in goroutines over persistent HTTP/2 connections.
+
+## Render deployment defaults
+
+This repository is a native Go web service. For a new service created from the included `render.yaml` Blueprint, Render receives explicit Go build and start commands and a `/health` health check.
+
+- Build: `go build -trimpath -ldflags="-s -w" -o link-share .`
+- Start: `./link-share`
+
+The existing Dashboard service also has explicit commands configured. If creating a service manually in the Dashboard, keep these commands or enter equivalent valid commands. Render's public documentation lists runtime-specific example commands but does not promise that blank command fields are auto-detected for every service; do not rely on both fields being blank unless the creation flow explicitly supplies defaults. Custom commands work when they build the binary at the path used by the start command.
+
+Required environment variables: `BOT_TOKEN`, `OWNER_IDS` (comma-separated Telegram user IDs), and `URI`. `DB_NAME` is optional and defaults to `link_share`.
+
