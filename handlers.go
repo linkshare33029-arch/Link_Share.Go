@@ -178,8 +178,6 @@ func (a *App) handleUpdate(u Update) {
 		if u.ChannelPost.NewChatTitle != "" {
 			a.updateChatTitleFromService(ctx, u.ChannelPost)
 		}
-	case u.ChatMember != nil:
-		a.handleChatMember(ctx, u.ChatMember)
 	}
 }
 
