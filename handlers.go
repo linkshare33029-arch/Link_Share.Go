@@ -1157,73 +1157,48 @@ func (a *App) broadcastTimeout(tCtx context.Context, ownerID, chatID int64) {
 }
 
 func (a *App) beginBroadcast(ctx context.Context, msg *Message, pin bool) {
-	if msg.From == nil || !a.isOwner(msg.From.ID) {
+	if msg.From == nil || !a.isOwner(msg.From.ID) || msg.Chat == nil {
 		return
 	}
 	ownerID, chatID := msg.From.ID, msg.Chat.ID
-	a.cancelBroadcast(ctx, ownerID, chatID)
-	oldPanelIDs := a.clearOwnerPanels(ctx, chatID, ownerID)
+	cleanup := a.snapshotOwnerUI(ctx, chatID, ownerID)
 
+	var prompt *Message
+	var err error
+	promptText := "<i>Send or forward the message you want to broadcast. You have 30 seconds.</i>"
 	if msg.ReplyToMessage != nil {
+		promptText = "<i>✨ Broadcast started.</i>"
+	}
+	prompt, err = a.Bot.SendMessage(ctx, SendMessageParams{ChatID: chatID, Text: promptText})
+	if err != nil {
+		return
+	}
+
+	a.cancelBroadcast(ctx, ownerID, chatID)
+	if msg.ReplyToMessage == nil {
+		a.Store.UpsertUIState(ctx, fmt.Sprintf("broadcast:%d", ownerID), bson.M{
+			"chat_id":           chatID,
+			"prompt_message_id": prompt.MessageID,
+			"pin":               pin,
+		})
+		tCtx, cancel := context.WithCancel(a.RootCtx)
+		a.broadcastMu.Lock()
+		a.broadcastCancels[ownerID] = cancel
+		a.broadcastMu.Unlock()
+		go a.broadcastTimeout(tCtx, ownerID, chatID)
+	} else {
 		replyCopy := *msg.ReplyToMessage
 		go a.runBroadcast(&replyCopy, chatID, pin)
-	} else {
-		prompt, err := a.Bot.SendMessage(ctx, SendMessageParams{
-			ChatID: chatID,
-			Text:   "<i>Send or forward the message you want to broadcast. You have 30 seconds.</i>",
-		})
-		if err == nil {
-			a.Store.UpsertUIState(ctx, fmt.Sprintf("broadcast:%d", ownerID), bson.M{
-				"chat_id":           chatID,
-				"prompt_message_id": prompt.MessageID,
-				"pin":               pin,
-			})
-			tCtx, cancel := context.WithCancel(a.RootCtx)
-			a.broadcastMu.Lock()
-			if old, ok := a.broadcastCancels[ownerID]; ok {
-				old()
-			}
-			a.broadcastCancels[ownerID] = cancel
-			a.broadcastMu.Unlock()
-			go a.broadcastTimeout(tCtx, ownerID, chatID)
-		}
 	}
-	a.finishOwnerCommand(ctx, msg, oldPanelIDs, 0)
+	a.finishOwnerCommandAfterResponse(ctx, msg, cleanup, ownerMessageRef{})
 }
 
-// --- Owner Commands ---
-
 func (a *App) handleAllSettingsCommand(ctx context.Context, msg *Message) {
-	if msg.From == nil || !a.isOwner(msg.From.ID) {
+	if msg.From == nil || !a.isOwner(msg.From.ID) || msg.Chat == nil {
 		return
 	}
 	ownerID, chatID := msg.From.ID, msg.Chat.ID
-	a.cancelBroadcast(ctx, ownerID, chatID)
-
-	keys := []string{
-		fmt.Sprintf("home:%d", chatID),
-		fmt.Sprintf("settings:%d", chatID),
-		fmt.Sprintf("commands:%d", chatID),
-		fmt.Sprintf("picker:%d", ownerID),
-		fmt.Sprintf("prompt:%d", ownerID),
-	}
-	saved := make([]*UIStateDoc, len(keys))
-	var wg sync.WaitGroup
-	for i, k := range keys {
-		wg.Add(1)
-		go func(idx int, key string) {
-			defer wg.Done()
-			saved[idx] = a.Store.FindUIState(ctx, key)
-		}(i, k)
-	}
-	wg.Wait()
-
-	var oldPanelIDs []int64
-	for i := 0; i < 3; i++ {
-		if saved[i] != nil && saved[i].MessageID != 0 {
-			oldPanelIDs = append(oldPanelIDs, saved[i].MessageID)
-		}
-	}
+	cleanup := a.snapshotOwnerUI(ctx, chatID, ownerID)
 
 	sent, err := a.Bot.SendMessage(ctx, SendMessageParams{
 		ChatID:             chatID,
@@ -1234,140 +1209,102 @@ func (a *App) handleAllSettingsCommand(ctx context.Context, msg *Message) {
 	if err != nil {
 		return
 	}
-	a.Store.UpsertUIState(ctx, keys[1], bson.M{
+	a.Store.UpsertUIState(ctx, fmt.Sprintf("settings:%d", chatID), bson.M{
 		"message_id":    sent.MessageID,
 		"settings_root": true,
 	})
-	for _, idx := range []int{0, 2, 3, 4} {
-		a.Store.DeleteUIState(ctx, keys[idx])
-	}
-	if saved[4] != nil && saved[4].PromptMessageID != 0 && saved[4].PanelChatID != 0 {
-		_ = a.Bot.DeleteMessage(ctx, saved[4].PanelChatID, saved[4].PromptMessageID)
-	}
-	if saved[3] != nil && saved[3].PromptMessageID != 0 {
-		_ = a.Bot.DeleteMessage(ctx, chatID, saved[3].PromptMessageID)
-	}
-	a.finishOwnerCommand(ctx, msg, oldPanelIDs, sent.MessageID)
+	a.cancelBroadcast(ctx, ownerID, chatID)
+	a.finishOwnerCommandAfterResponse(ctx, msg, cleanup, ownerMessageRef{ChatID: chatID, MessageID: sent.MessageID})
 }
 
 func (a *App) handleCommandsCommand(ctx context.Context, msg *Message) {
-	if msg.From == nil || !a.isOwner(msg.From.ID) {
+	if msg.From == nil || !a.isOwner(msg.From.ID) || msg.Chat == nil {
 		return
 	}
 	ownerID, chatID := msg.From.ID, msg.Chat.ID
-	keys := []string{
-		fmt.Sprintf("home:%d", chatID),
-		fmt.Sprintf("settings:%d", chatID),
-		fmt.Sprintf("commands:%d", chatID),
-		fmt.Sprintf("picker:%d", ownerID),
-		fmt.Sprintf("prompt:%d", ownerID),
-	}
-	saved := make([]*UIStateDoc, len(keys))
-	var wg sync.WaitGroup
-	for i, k := range keys {
-		wg.Add(1)
-		go func(idx int, key string) {
-			defer wg.Done()
-			saved[idx] = a.Store.FindUIState(ctx, key)
-		}(i, k)
-	}
-	wg.Wait()
+	cleanup := a.snapshotOwnerUI(ctx, chatID, ownerID)
 
 	body, markup, page := commandsPage(0)
 	sent, err := a.Bot.SendMessage(ctx, SendMessageParams{
-		ChatID:      chatID,
-		Text:        body,
-		ReplyMarkup: markup,
+		ChatID:             chatID,
+		Text:               body,
+		ReplyMarkup:        markup,
+		LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
 	})
 	if err != nil {
 		return
 	}
-	a.Store.UpsertUIState(ctx, keys[2], bson.M{
+	a.Store.UpsertUIState(ctx, fmt.Sprintf("commands:%d", chatID), bson.M{
 		"message_id": sent.MessageID,
 		"page":       page,
 	})
 	a.cancelBroadcast(ctx, ownerID, chatID)
-
-	oldSet := make(map[int64]bool)
-	for i := 0; i < 3; i++ {
-		if saved[i] != nil && saved[i].MessageID != 0 && saved[i].MessageID != sent.MessageID {
-			oldSet[saved[i].MessageID] = true
-		}
-	}
-	for _, idx := range []int{0, 1, 3, 4} {
-		a.Store.DeleteUIState(ctx, keys[idx])
-	}
-
-	var delWg sync.WaitGroup
-	delAsync := func(cID, mID int64) {
-		delWg.Add(1)
-		go func() {
-			defer delWg.Done()
-			_ = a.Bot.DeleteMessage(ctx, cID, mID)
-		}()
-	}
-	for oldID := range oldSet {
-		delAsync(chatID, oldID)
-	}
-	if saved[3] != nil && saved[3].PromptMessageID != 0 {
-		delAsync(chatID, saved[3].PromptMessageID)
-	}
-	if saved[4] != nil && saved[4].PromptMessageID != 0 && saved[4].PanelChatID != 0 {
-		delAsync(saved[4].PanelChatID, saved[4].PromptMessageID)
-	}
-	delAsync(chatID, msg.MessageID)
-	delWg.Wait()
+	a.finishOwnerCommandAfterResponse(ctx, msg, cleanup, ownerMessageRef{ChatID: chatID, MessageID: sent.MessageID})
 }
 
 func (a *App) handleSetCommand(ctx context.Context, msg *Message) {
-	if msg.From == nil || !a.isOwner(msg.From.ID) {
+	if msg.From == nil || !a.isOwner(msg.From.ID) || msg.Chat == nil {
 		return
 	}
-	a.cancelBroadcast(ctx, msg.From.ID, msg.Chat.ID)
-	oldPanelIDs := a.clearOwnerPanels(ctx, msg.Chat.ID, msg.From.ID)
+	ownerID, chatID := msg.From.ID, msg.Chat.ID
+	cleanup := a.snapshotOwnerUI(ctx, chatID, ownerID)
 	sent, err := a.Bot.SendMessage(ctx, SendMessageParams{
-		ChatID:      msg.Chat.ID,
-		Text:        "<b><i>LINKS POST</i></b>\n\n<i>Edit caption, media, and button using the buttons below:</i>",
-		ReplyMarkup: settingsKeyboard(""),
+		ChatID:             chatID,
+		Text:               "<b><u>LINKS POST</u></b>\n\n<i>Customize the caption, media, and button for generated invite posts.</i>",
+		ReplyMarkup:        settingsKeyboard(""),
+		LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
 	})
 	if err != nil {
 		return
 	}
-	a.Store.UpsertUIState(ctx, fmt.Sprintf("settings:%d", msg.Chat.ID), bson.M{"message_id": sent.MessageID})
-	a.finishOwnerCommand(ctx, msg, oldPanelIDs, sent.MessageID)
+	a.Store.UpsertUIState(ctx, fmt.Sprintf("settings:%d", chatID), bson.M{"message_id": sent.MessageID})
+	a.cancelBroadcast(ctx, ownerID, chatID)
+	a.finishOwnerCommandAfterResponse(ctx, msg, cleanup, ownerMessageRef{ChatID: chatID, MessageID: sent.MessageID})
 }
 
 func (a *App) handleSetStartCommand(ctx context.Context, msg *Message) {
-	if msg.From == nil || !a.isOwner(msg.From.ID) {
+	if msg.From == nil || !a.isOwner(msg.From.ID) || msg.Chat == nil {
 		return
 	}
-	a.cancelBroadcast(ctx, msg.From.ID, msg.Chat.ID)
-	oldPanelIDs := a.clearOwnerPanels(ctx, msg.Chat.ID, msg.From.ID)
-	a.showStartSettings(ctx, msg, "")
-	fresh := a.Store.FindUIState(ctx, fmt.Sprintf("settings:%d", msg.Chat.ID))
-	var keepID int64
-	if fresh != nil {
-		keepID = fresh.MessageID
+	ownerID, chatID := msg.From.ID, msg.Chat.ID
+	cleanup := a.snapshotOwnerUI(ctx, chatID, ownerID)
+	cfg, _ := a.Store.GetStartConfig(ctx)
+	sent, err := a.Bot.SendMessage(ctx, SendMessageParams{
+		ChatID:             chatID,
+		Text:               startSettingsBody(cfg),
+		ReplyMarkup:        startSettingsKeyboard(""),
+		LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
+	})
+	if err != nil {
+		return
 	}
-	a.finishOwnerCommand(ctx, msg, oldPanelIDs, keepID)
+	a.Store.UpsertUIState(ctx, fmt.Sprintf("settings:%d", chatID), bson.M{"message_id": sent.MessageID})
+	a.cancelBroadcast(ctx, ownerID, chatID)
+	a.finishOwnerCommandAfterResponse(ctx, msg, cleanup, ownerMessageRef{ChatID: chatID, MessageID: sent.MessageID})
 }
 
 func (a *App) handleUnknownOwnerCommand(ctx context.Context, msg *Message) {
-	if msg.From == nil || !a.isOwner(msg.From.ID) {
+	if msg.From == nil || !a.isOwner(msg.From.ID) || msg.Chat == nil {
 		return
 	}
-	a.cancelBroadcast(ctx, msg.From.ID, msg.Chat.ID)
-	oldPanelIDs := a.clearOwnerPanels(ctx, msg.Chat.ID, msg.From.ID)
-	a.renderHome(ctx, msg, false)
-	fresh := a.Store.FindUIState(ctx, fmt.Sprintf("home:%d", msg.Chat.ID))
-	var keepID int64
-	if fresh != nil {
-		keepID = fresh.MessageID
+	ownerID, chatID := msg.From.ID, msg.Chat.ID
+	cleanup := a.snapshotOwnerUI(ctx, chatID, ownerID)
+	sent, err := a.Bot.SendMessage(ctx, SendMessageParams{
+		ChatID:             chatID,
+		Text:               homeText(),
+		ReplyMarkup:        mainKeyboard(a.Store.GetActiveChatsCached(), 0, "", true),
+		LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
+	})
+	if err != nil {
+		return
 	}
-	a.finishOwnerCommand(ctx, msg, oldPanelIDs, keepID)
+	a.Store.UpsertUIState(ctx, fmt.Sprintf("home:%d", chatID), bson.M{
+		"message_id": sent.MessageID,
+		"page":       0,
+	})
+	a.cancelBroadcast(ctx, ownerID, chatID)
+	a.finishOwnerCommandAfterResponse(ctx, msg, cleanup, ownerMessageRef{ChatID: chatID, MessageID: sent.MessageID})
 }
-
-// --- Callback Query Router ---
 
 func (a *App) handleCallbackQuery(ctx context.Context, call *CallbackQuery) {
 	if call.From == nil || call.Message == nil {
