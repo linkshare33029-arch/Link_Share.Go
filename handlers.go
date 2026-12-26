@@ -161,6 +161,9 @@ func (a *App) handleMessage(ctx context.Context, msg *Message) {
 		}
 		return
 	}
+	if a.handlePickerText(ctx, msg) {
+		return
+	}
 	a.handleOwnerInput(ctx, msg)
 }
 
@@ -1328,6 +1331,9 @@ func (a *App) handleCallbackQuery(ctx context.Context, call *CallbackQuery) {
 		_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "Not allowed", true)
 		return
 	}
+	if data != "add" && !strings.HasPrefix(data, "replace:") {
+		a.closePickerSession(ctx, call.From.ID)
+	}
 
 	switch {
 	case strings.HasPrefix(data, "allsettings:"):
@@ -1443,7 +1449,7 @@ func (a *App) handleAllSettingsNav(ctx context.Context, call *CallbackQuery, act
 		a.editPanel(ctx, call.Message, body, settingsKeyboard("allsettings:home"))
 	case "start":
 		a.showStartSettings(ctx, call.Message, "allsettings:home")
-	case "chats":
+	case "chats", "chatsroot":
 		a.editPanel(ctx, call.Message, chatsRootBody(), chatsRootKeyboard())
 		a.Store.UpsertUIState(ctx, fmt.Sprintf("home:%d", chatID), bson.M{
 			"message_id":    call.Message.MessageID,
@@ -2139,9 +2145,8 @@ func (a *App) handleChatDetail(ctx context.Context, call *CallbackQuery, code st
 		return
 	}
 	deepLink := fmt.Sprintf("https://t.me/%s?start=%s", a.Bot.Me.Username, code)
-	body := fmt.Sprintf("<i>Chat Name:</i> %s\n\n<i>Deeplink:</i> %s", html.EscapeString(item.Title), deepLink)
 	_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "", false)
-	a.editPanel(ctx, call.Message, body, detailKeyboard(code))
+	a.editPanel(ctx, call.Message, chatDetailBody(item, deepLink), detailKeyboard(code))
 }
 
 func (a *App) handleSettingsCallback(ctx context.Context, call *CallbackQuery) {
