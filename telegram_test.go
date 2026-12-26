@@ -6,9 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
+	"strings"
 	"testing"
 	"time"
-	"strings"
 )
 
 func TestTelegramCallRetriesAfterExactFloodWait(t *testing.T) {
