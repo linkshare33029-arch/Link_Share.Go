@@ -316,3 +316,28 @@ func TestInviteExpiryUsesTelegramTimestampWhenAvailable(t *testing.T) {
 		t.Fatalf("missing response expiry = %v, want requested UTC expiry %v", got, requested.UTC())
 	}
 }
+
+func TestPickerRequestIDsPersistAcrossUIStateBSONRoundTrip(t *testing.T) {
+	original := UIStateDoc{
+		ID:               "picker:123",
+		ChannelRequestID: 987654321,
+		GroupRequestID:   123456789,
+	}
+	encoded, err := bson.Marshal(original)
+	if err != nil {
+		t.Fatalf("bson.Marshal() error = %v", err)
+	}
+	var restored UIStateDoc
+	if err := bson.Unmarshal(encoded, &restored); err != nil {
+		t.Fatalf("bson.Unmarshal() error = %v", err)
+	}
+	if restored.ChannelRequestID != original.ChannelRequestID ||
+		restored.GroupRequestID != original.GroupRequestID {
+		t.Fatalf("picker request IDs did not persist: got channel=%d group=%d",
+			restored.ChannelRequestID, restored.GroupRequestID)
+	}
+	if !isCurrentPickerRequest(&restored, original.ChannelRequestID) ||
+		!isCurrentPickerRequest(&restored, original.GroupRequestID) {
+		t.Fatal("restored picker request IDs must validate the active session")
+	}
+}
