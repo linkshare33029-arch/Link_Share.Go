@@ -187,7 +187,7 @@ func TestNormalizeNumbersHandlesNestedValues(t *testing.T) {
 	value := bson.M{
 		"integer": json.Number("42"),
 		"float":   json.Number("3.5"),
-		"nested": map[string]any{"integer": json.Number("7")},
+		"nested":  map[string]any{"integer": json.Number("7")},
 		"bson":    bson.M{"float": json.Number("2.25")},
 	}
 	normalizeNumbers(value)
