@@ -216,6 +216,8 @@ type UIStateDoc struct {
 	PromptMessageID       int64      `bson:"prompt_message_id,omitempty"`
 	ExtraPromptMessageIDs []int64    `bson:"extra_prompt_message_ids,omitempty"`
 	HomePage              int        `bson:"home_page,omitempty"`
+	ChannelRequestID      int64      `bson:"channel_request_id,omitempty"`
+	GroupRequestID        int64      `bson:"group_request_id,omitempty"`
 	ButtonText            string     `bson:"button_text,omitempty"`
 	ChatID                int64      `bson:"chat_id,omitempty"`
 	Pin                   bool       `bson:"pin,omitempty"`
