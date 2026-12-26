@@ -25,3 +25,22 @@ func TestBroadcastRequestDefinitelyRejected(t *testing.T) {
 		})
 	}
 }
+
+func TestParseBroadcastRecipientIDsDeduplicatesAndFiltersInvalidValues(t *testing.T) {
+	got := parseBroadcastRecipientIDs("101, 202, 101, , invalid, 0, -3, 303")
+	want := []int64{101, 202, 303}
+	if len(got) != len(want) {
+		t.Fatalf("recipient count = %d, want %d: %#v", len(got), len(want), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("recipient IDs = %#v, want %#v", got, want)
+		}
+	}
+}
+
+func TestParseBroadcastRecipientIDsHandlesEmptyInput(t *testing.T) {
+	if got := parseBroadcastRecipientIDs(" , , "); len(got) != 0 {
+		t.Fatalf("empty recipient input returned IDs: %#v", got)
+	}
+}
