@@ -183,7 +183,7 @@ func (a *App) handleMessage(ctx context.Context, msg *Message) {
 // --- Start & Ultra-Fast Link Delivery ---
 
 func (a *App) handleStart(ctx context.Context, msg *Message, code string) {
-	if msg.From == nil || msg.Chat == nil {
+	if msg == nil || msg.From == nil || msg.Chat == nil {
 		return
 	}
 	owner := a.isOwner(msg.From.ID)
@@ -748,7 +748,7 @@ func (a *App) expireOneLink(taskCtx context.Context, key string, rec IssuedLink)
 }
 
 func (a *App) handleChatMember(ctx context.Context, upd *ChatMemberUpdated) {
-	if upd.NewChatMember == nil || upd.Chat == nil {
+	if upd == nil || upd.NewChatMember == nil || upd.Chat == nil {
 		return
 	}
 	switch upd.NewChatMember.Status {
@@ -1186,7 +1186,7 @@ func (a *App) handleUnknownOwnerCommand(ctx context.Context, msg *Message) {
 }
 
 func (a *App) handleCallbackQuery(ctx context.Context, call *CallbackQuery) {
-	if call.From == nil || call.Message == nil {
+	if call == nil || call.From == nil || call.Message == nil {
 		return
 	}
 	data := call.Data
