@@ -165,8 +165,6 @@ func (a *App) handleUpdate(u Update) {
 		a.syncChatFromUpdate(u.Message.Chat)
 	} else if u.ChannelPost != nil && u.ChannelPost.Chat != nil && u.ChannelPost.Chat.ID < 0 {
 		a.syncChatFromUpdate(u.ChannelPost.Chat)
-	} else if u.ChatMember != nil && u.ChatMember.Chat != nil && u.ChatMember.Chat.ID < 0 {
-		a.syncChatFromUpdate(u.ChatMember.Chat)
 	}
 
 	switch {
