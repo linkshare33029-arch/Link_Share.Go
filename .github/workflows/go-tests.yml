@@ -48,29 +48,7 @@ jobs:
         run: go test -v -race -shuffle=on -coverprofile=coverage.out ./...
 
       - name: Benchmark hot paths (CPU and allocations)
-        run: go test -run '^
-      - name: Enforce minimum test coverage
-        run: |
-          go tool cover -func=coverage.out | awk '/^total:/ {
-            gsub(/%/, "", $3)
-            printf "Coverage: %.1f%% (minimum 30%%)\n", $3
-            if ($3 < 30) exit 1
-          }'
-
-      - name: Run go vet
-        run: go vet ./...
- -bench 'Benchmark(NormalizeChatID|SmallCapsLabel|MainKeyboard1000Chats|ParseBroadcastRecipientIDs|BSONToPlain|RandomDeepCode)
-      - name: Enforce minimum test coverage
-        run: |
-          go tool cover -func=coverage.out | awk '/^total:/ {
-            gsub(/%/, "", $3)
-            printf "Coverage: %.1f%% (minimum 30%%)\n", $3
-            if ($3 < 30) exit 1
-          }'
-
-      - name: Run go vet
-        run: go vet ./...
- -benchmem ./...
+        run: go test -run '^$' -bench . -benchmem ./...
 
       - name: Report test coverage
         run: go tool cover -func=coverage.out
