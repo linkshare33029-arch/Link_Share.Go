@@ -1374,11 +1374,15 @@ func (a *App) handleCallbackQuery(ctx context.Context, call *CallbackQuery) {
 		_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "Not allowed", true)
 		return
 	}
-	pickerState := a.Store.FindUIState(ctx, fmt.Sprintf("picker:%d", call.From.ID))
-	pickerCancelled := pickerState != nil &&
-		pickerState.PanelChatID == call.Message.Chat.ID &&
-		pickerState.PanelMessageID == call.Message.MessageID &&
-		isPickerBackCallback(pickerState, data)
+	var pickerState *UIStateDoc
+	pickerCancelled := false
+	if data == "home" || data == "allsettings:chatsroot" || strings.HasPrefix(data, "chat:") {
+		pickerState = a.Store.FindUIState(ctx, fmt.Sprintf("picker:%d", call.From.ID))
+		pickerCancelled = pickerState != nil &&
+			pickerState.PanelChatID == call.Message.Chat.ID &&
+			pickerState.PanelMessageID == call.Message.MessageID &&
+			isPickerBackCallback(pickerState, data)
+	}
 	if data != "add" && !strings.HasPrefix(data, "replace:") {
 		a.closePickerSession(ctx, call.From.ID)
 	}
