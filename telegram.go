@@ -219,9 +219,10 @@ type ChatShared struct {
 }
 
 type MessageOrigin struct {
-	Type      string `json:"type"`
-	Chat      *Chat  `json:"chat,omitempty"`
-	MessageID int64  `json:"message_id,omitempty"`
+	Type       string `json:"type"`
+	Chat       *Chat  `json:"chat,omitempty"`
+	SenderChat *Chat  `json:"sender_chat,omitempty"`
+	MessageID  int64  `json:"message_id,omitempty"`
 }
 
 type Message struct {
