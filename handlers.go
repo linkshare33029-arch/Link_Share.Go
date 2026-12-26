@@ -199,10 +199,14 @@ func (a *App) handleStart(ctx context.Context, msg *Message, code string) {
 			}
 		}
 		if !ok {
-			_, _ = a.Bot.SendMessage(ctx, SendMessageParams{
+			_, sendErr := a.Bot.SendMessage(ctx, SendMessageParams{
 				ChatID: msg.Chat.ID,
 				Text:   "<i>This link is invalid or no longer available.</i>",
 			})
+			if sendErr == nil && owner {
+				a.cancelBroadcast(ctx, msg.From.ID, msg.Chat.ID)
+				a.finishOwnerCommandAfterResponse(ctx, msg, cleanup, ownerMessageRef{})
+			}
 			return
 		}
 		if a.sendFreshLink(ctx, msg, doc) && owner {
@@ -374,12 +378,12 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 		if isBadRequest(err) || isForbidden(err) {
 			errText = "<i>I couldn't create or send the invite. Please check that I'm an administrator with permission to invite users in that chat.</i>"
 		}
-		_, _ = a.Bot.SendMessage(ctx, SendMessageParams{
+		_, sendErr := a.Bot.SendMessage(ctx, SendMessageParams{
 			ChatID:         msg.Chat.ID,
 			Text:           errText,
 			ProtectContent: protectContent,
 		})
-		return false
+		return sendErr == nil
 	}
 
 	// Persist invite record in parallel with post delivery (0ms added latency, zero race condition).
@@ -509,12 +513,12 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 		if isBadRequest(sendErr) || isForbidden(sendErr) {
 			errText = "<i>I couldn't create or send the invite. Please check that I'm an administrator with permission to invite users in that chat.</i>"
 		}
-		_, _ = a.Bot.SendMessage(ctx, SendMessageParams{
+		_, sendErr := a.Bot.SendMessage(ctx, SendMessageParams{
 			ChatID:         msg.Chat.ID,
 			Text:           errText,
 			ProtectContent: protectContent,
 		})
-		return false
+		return sendErr == nil
 	}
 
 	a.scheduleExpiry(record)
@@ -1133,9 +1137,9 @@ func (a *App) runBroadcast(ctx context.Context, sourceMsg *Message, chatID, owne
 				return
 			}
 			var apiErr *TelegramAPIError
-			if !errors.As(err, &apiErr) {
-				// Delivery status is ambiguous for transport errors. Stop rather
-				// than blindly retrying or skipping this recipient.
+			if !errors.As(err, &apiErr) || apiErr.ErrorCode == 429 || apiErr.ErrorCode >= 500 {
+				// Transport and server errors can have uncertain delivery status.
+				// Stop rather than blindly retrying or skipping this recipient.
 				log.Printf("Broadcast delivery outcome is uncertain for user %d; task stopped for review: %v", uid, err)
 				_, _ = a.Bot.SendMessage(ctx, SendMessageParams{
 					ChatID: chatID,
