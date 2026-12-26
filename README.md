@@ -23,7 +23,7 @@
 - **Exact Public vs Private Links (1-Use + Instant Join Revoke):**
   - Public chats receive normal single-use links (`member_limit: 1`).
   - Private chats receive approval-required join-request links (`creates_join_request: true`).
-  - Both are revoked immediately as soon as 1 member joins (`chat_member`). If nobody joins, each invite expires after **2 minutes** and revocation starts at the exact expiry timestamp, with **3 retries at 30-second intervals** after the initial attempt. If all attempts fail, the owner receives the chat, invite, and exact error details.
+  - Both are revoked immediately as soon as 1 member joins (`chat_member`). If nobody joins, each invite expires after **2 minutes** and revocation starts at the exact expiry timestamp, with **3 retries at 30-second intervals** after the initial attempt. Retry count, next retry time, and the last error are persisted in MongoDB so a restart does not reset the retry budget. If all attempts fail, the owner receives the chat, invite, and exact error details.
   - Public <-> Private changes are automatically synced passively from incoming chat updates (0 API calls) and asynchronously on deeplink tap (30s cooldown, 0 ms hot-path delay) plus live error fallback.
 - **Instant Webhook ACK:** Incoming webhook updates return `200 OK` immediately and run concurrently in goroutines over persistent HTTP/2 connections.
 
