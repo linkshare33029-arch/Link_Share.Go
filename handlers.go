@@ -1139,7 +1139,7 @@ func (a *App) renderHome(ctx context.Context, msg *Message, editExisting bool) b
 		backCallback = panel.BackCallback
 		savedID = panel.MessageID
 	}
-	markup := mainKeyboard(items, page, backCallback, backCallback != "allsettings:chats")
+	markup := mainKeyboard(items, page, backCallback, shouldShowAddChatButton(backCallback))
 	targetID := savedID
 	if editExisting {
 		targetID = msg.MessageID
@@ -1761,7 +1761,7 @@ func (a *App) handleHomePageNav(ctx context.Context, call *CallbackQuery, pageSt
 	if backCallback == "" && settingsState != nil && settingsState.SettingsRoot {
 		backCallback = "allsettings:home"
 	}
-	if a.editPanel(ctx, call.Message, homeText(), mainKeyboard(items, page, backCallback, backCallback != "allsettings:chats")) {
+	if a.editPanel(ctx, call.Message, homeText(), mainKeyboard(items, page, backCallback, shouldShowAddChatButton(backCallback))) {
 		stateUpdate := bson.M{
 			"message_id":    call.Message.MessageID,
 			"page":          page,
