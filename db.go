@@ -577,6 +577,26 @@ func (s *Store) FindUIState(ctx context.Context, id string) *UIStateDoc {
 	return &doc
 }
 
+func (s *Store) FindUIStates(ctx context.Context, ids []string) map[string]*UIStateDoc {
+	states := make(map[string]*UIStateDoc, len(ids))
+	if len(ids) == 0 {
+		return states
+	}
+	cursor, err := s.UIState.Find(ctx, bson.M{"_id": bson.M{"$in": ids}})
+	if err != nil {
+		return states
+	}
+	defer cursor.Close(ctx)
+	for cursor.Next(ctx) {
+		var doc UIStateDoc
+		if err := cursor.Decode(&doc); err != nil {
+			continue
+		}
+		states[doc.ID] = &doc
+	}
+	return states
+}
+
 func (s *Store) UpsertUIState(ctx context.Context, id string, set bson.M) {
 	_, _ = s.UIState.UpdateOne(ctx, bson.M{"_id": id}, bson.M{"$set": set}, options.Update().SetUpsert(true))
 }
