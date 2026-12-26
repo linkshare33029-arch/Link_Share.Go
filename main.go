@@ -83,8 +83,8 @@ func randomSecretToken() (string, error) {
 
 const (
 	webhookUpdateWorkers  = 8
-	webhookQueueCapacity  = 256
-	maxWebhookUpdateBytes = 1 << 20
+	webhookQueueCapacity  = 128
+	maxWebhookUpdateBytes = 256 << 10
 )
 
 func tryEnqueueUpdate(ctx context.Context, queue chan<- Update, update Update) bool {
