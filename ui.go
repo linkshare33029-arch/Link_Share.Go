@@ -425,6 +425,7 @@ var ownerCommandsList = []ownerCmdEntry{
 	{"/broadcast", "Broadcast a message to all saved users."},
 	{"/pbroadcast", "Broadcast and pin a message for all users."},
 	{"/commands", "Browse this owner command guide."},
+	{"/cancel", "Cancel the active broadcast task."},
 }
 
 func commandsPage(page int) (string, *InlineKeyboardMarkup, int) {
