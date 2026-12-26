@@ -11,17 +11,16 @@ func TestOwnerPanelButtonLayout(t *testing.T) {
 	if len(keyboard.InlineKeyboard) != 2 {
 		t.Fatalf("root panel should have two button rows, got %d", len(keyboard.InlineKeyboard))
 	}
-	if len(keyboard.InlineKeyboard[0]) != 1 || keyboard.InlineKeyboard[0][0].CallbackData != "allsettings:links" {
-		t.Fatalf("first row should contain only Links Post: %#v", keyboard.InlineKeyboard[0])
+	if len(keyboard.InlineKeyboard[0]) != 2 ||
+		keyboard.InlineKeyboard[0][0].CallbackData != "allsettings:start" ||
+		keyboard.InlineKeyboard[0][1].CallbackData != "allsettings:chats" {
+		t.Fatalf("first row should contain Start and Chats: %#v", keyboard.InlineKeyboard[0])
 	}
-	if len(keyboard.InlineKeyboard[1]) != 2 {
-		t.Fatalf("second row should contain Start and Chats: %#v", keyboard.InlineKeyboard[1])
+	if len(keyboard.InlineKeyboard[1]) != 1 ||
+		keyboard.InlineKeyboard[1][0].CallbackData != "allsettings:links" {
+		t.Fatalf("bottom row should contain only Links Post: %#v", keyboard.InlineKeyboard[1])
 	}
-	if keyboard.InlineKeyboard[1][0].CallbackData != "allsettings:start" ||
-		keyboard.InlineKeyboard[1][1].CallbackData != "allsettings:chats" {
-		t.Fatalf("unexpected second row callbacks: %#v", keyboard.InlineKeyboard[1])
-	}
-	if keyboard.InlineKeyboard[0][0].Text != smallCapsLabel("Links Post") {
+	if keyboard.InlineKeyboard[1][0].Text != smallCapsLabel("Links Post") {
 		t.Fatalf("internal UI labels must use small-caps mapping")
 	}
 }
