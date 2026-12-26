@@ -47,7 +47,7 @@ func (a *App) updateBroadcastTask(task *BroadcastTaskDoc) error {
 	task.UpdatedAt = time.Now().UTC()
 	persistCtx, cancel := context.WithTimeout(a.RootCtx, 10*time.Second)
 	defer cancel()
-	_, err := a.Store.BroadcastTasks.UpdateOne(persistCtx, bson.M{
+	result, err := a.Store.BroadcastTasks.UpdateOne(persistCtx, bson.M{
 		"_id":    task.ID,
 		"status": bson.M{"$ne": "cancelled"},
 	}, bson.M{
@@ -66,7 +66,13 @@ func (a *App) updateBroadcastTask(task *BroadcastTaskDoc) error {
 			"updated_at":         task.UpdatedAt,
 		},
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	if result.MatchedCount == 0 {
+		return fmt.Errorf("broadcast task %s is already cancelled or no longer exists", task.ID)
+	}
+	return nil
 }
 
 func (a *App) startBroadcastTask(ctx context.Context, sourceMsg *Message, chatID, ownerID int64, pin bool) error {
@@ -137,6 +143,87 @@ func (a *App) markBroadcastNeedsReview(task *BroadcastTaskDoc, err error) {
 	})
 }
 
+func (a *App) runBroadcastCopy(ctx context.Context, task *BroadcastTaskDoc) bool {
+	if task == nil || ctx.Err() != nil {
+		return false
+	}
+	if task.NextIndex < 0 || task.NextIndex >= len(task.RecipientIDs) {
+		a.markBroadcastNeedsReview(task, fmt.Errorf("broadcast copy checkpoint has an invalid recipient index"))
+		return false
+	}
+	userID := task.RecipientIDs[task.NextIndex]
+	if task.CurrentUserID != 0 && task.CurrentUserID != userID {
+		a.markBroadcastNeedsReview(task, fmt.Errorf("broadcast copy checkpoint recipient does not match the next index"))
+		return false
+	}
+
+	task.Status = "copy_in_flight"
+	task.Operation = "copy"
+	task.CurrentUserID = userID
+	task.CurrentMessageID = 0
+	task.RetryAt = nil
+	if err := a.updateBroadcastTask(task); err != nil {
+		log.Printf("Could not checkpoint broadcast before delivery to %d: %v", userID, err)
+		return false
+	}
+
+	copied, err := a.Bot.CopyMessage(
+		ctx,
+		userID,
+		task.SourceChatID,
+		task.SourceMessageID,
+		task.ReplyMarkup,
+		!a.isOwner(userID),
+	)
+	if err != nil {
+		if ctx.Err() != nil {
+			return false
+		}
+		if !broadcastRequestDefinitelyRejected(err) {
+			a.markBroadcastNeedsReview(task, err)
+			return false
+		}
+		task.Failed++
+		task.NextIndex++
+		task.Status = "running"
+		task.Operation = ""
+		task.CurrentUserID = 0
+		task.CurrentMessageID = 0
+		if err := a.updateBroadcastTask(task); err != nil {
+			log.Printf("Could not checkpoint failed recipient %d: %v", userID, err)
+			return false
+		}
+		return true
+	}
+
+	if copied == nil || copied.MessageID <= 0 {
+		a.markBroadcastNeedsReview(task, fmt.Errorf("Telegram confirmed a copy without returning a message ID for recipient %d", userID))
+		return false
+	}
+	task.Delivered++
+	task.CurrentMessageID = copied.MessageID
+	if task.Pin {
+		task.Status = "pin_in_flight"
+		task.Operation = "pin"
+		if err := a.updateBroadcastTask(task); err != nil {
+			log.Printf("Could not checkpoint pin for recipient %d: %v", userID, err)
+			return false
+		}
+		return a.runBroadcastPin(ctx, task)
+	}
+
+	task.NextIndex++
+	task.Status = "running"
+	task.Operation = ""
+	task.CurrentUserID = 0
+	task.CurrentMessageID = 0
+	if err := a.updateBroadcastTask(task); err != nil {
+		log.Printf("Could not checkpoint successful recipient %d: %v", userID, err)
+		return false
+	}
+	return true
+}
+
 func (a *App) runBroadcast(ctx context.Context, task BroadcastTaskDoc) {
 	defer func() {
 		a.broadcastMu.Lock()
@@ -173,10 +260,27 @@ func (a *App) runBroadcast(ctx context.Context, task BroadcastTaskDoc) {
 		}
 		task.Status = "running"
 		task.RetryAt = nil
-		if task.Operation == "pin" && task.CurrentUserID > 0 && task.CurrentMessageID > 0 {
+		switch task.Operation {
+		case "pin":
+			if task.CurrentUserID <= 0 || task.CurrentMessageID <= 0 {
+				a.markBroadcastNeedsReview(&task, fmt.Errorf("saved pin FloodWait checkpoint is incomplete"))
+				return
+			}
 			if !a.runBroadcastPin(floodCtx, &task) {
 				return
 			}
+		case "copy":
+			if task.CurrentUserID <= 0 || task.NextIndex >= len(task.RecipientIDs) ||
+				task.RecipientIDs[task.NextIndex] != task.CurrentUserID {
+				a.markBroadcastNeedsReview(&task, fmt.Errorf("saved copy FloodWait checkpoint does not match the next recipient"))
+				return
+			}
+			if !a.runBroadcastCopy(floodCtx, &task) {
+				return
+			}
+		default:
+			a.markBroadcastNeedsReview(&task, fmt.Errorf("saved FloodWait checkpoint has an unknown operation %q", task.Operation))
+			return
 		}
 	} else if task.Operation != "" {
 		a.markBroadcastNeedsReview(&task, fmt.Errorf("unexpected pending operation %q", task.Operation))
@@ -193,62 +297,8 @@ func (a *App) runBroadcast(ctx context.Context, task BroadcastTaskDoc) {
 		task.CurrentUserID = userID
 		task.CurrentMessageID = 0
 		task.RetryAt = nil
-		if err := a.updateBroadcastTask(&task); err != nil {
-			log.Printf("Could not checkpoint broadcast before delivery to %d: %v", userID, err)
+		if !a.runBroadcastCopy(floodCtx, &task) {
 			return
-		}
-
-		copied, err := a.Bot.CopyMessage(
-			floodCtx,
-			userID,
-			task.SourceChatID,
-			task.SourceMessageID,
-			task.ReplyMarkup,
-			!a.isOwner(userID),
-		)
-		if err != nil {
-			if ctx.Err() != nil {
-				return
-			}
-			if !broadcastRequestDefinitelyRejected(err) {
-				a.markBroadcastNeedsReview(&task, err)
-				return
-			}
-			task.Failed++
-			task.NextIndex++
-			task.Status = "running"
-			task.Operation = ""
-			task.CurrentUserID = 0
-			task.CurrentMessageID = 0
-			if err := a.updateBroadcastTask(&task); err != nil {
-				log.Printf("Could not checkpoint failed recipient %d: %v", userID, err)
-				return
-			}
-			continue
-		}
-
-		task.Delivered++
-		task.CurrentMessageID = copied.MessageID
-		if task.Pin {
-			task.Status = "pin_in_flight"
-			task.Operation = "pin"
-			if err := a.updateBroadcastTask(&task); err != nil {
-				log.Printf("Could not checkpoint pin for recipient %d: %v", userID, err)
-				return
-			}
-			if !a.runBroadcastPin(floodCtx, &task) {
-				return
-			}
-		} else {
-			task.NextIndex++
-			task.Status = "running"
-			task.Operation = ""
-			task.CurrentUserID = 0
-			task.CurrentMessageID = 0
-			if err := a.updateBroadcastTask(&task); err != nil {
-				log.Printf("Could not checkpoint successful recipient %d: %v", userID, err)
-				return
-			}
 		}
 	}
 
