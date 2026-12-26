@@ -16,6 +16,7 @@ import (
 
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
+	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/options"
 )
 
@@ -25,10 +26,10 @@ type App struct {
 	OwnerIDs map[int64]bool
 	RootCtx  context.Context
 
-	expiryMu      sync.Mutex
-	expiryCancels map[string]context.CancelFunc
+	expiryMu       sync.Mutex
+	expiryCancels  map[string]context.CancelFunc
 	expiryContexts map[string]context.Context
-	pickerMu      sync.Mutex
+	pickerMu       sync.Mutex
 
 	broadcastMu       sync.Mutex
 	broadcastCancels  map[int64]context.CancelFunc
@@ -2038,7 +2039,8 @@ func (a *App) processChatSelection(ctx context.Context, msg *Message, chatID int
 			return
 		}
 		var existing ChatDoc
-		if err := a.Store.Chats.FindOne(ctx, bson.M{"chat_id": chatID, "active": true}).Decode(&existing); err == nil && existing.ID != target.ID {
+		existingErr := a.Store.Chats.FindOne(ctx, bson.M{"chat_id": chatID, "active": true}).Decode(&existing)
+		if existingErr == nil && existing.ID != target.ID {
 			a.Store.DeleteUIState(ctx, key)
 			exTitle := existing.Title
 			if exTitle == "" {
@@ -2047,34 +2049,47 @@ func (a *App) processChatSelection(ctx context.Context, msg *Message, chatID int
 			a.restorePickerPanel(ctx, msg.From.ID, state, fmt.Sprintf("This chat has already been added: %s", html.EscapeString(exTitle)), "")
 			return
 		}
+		if existingErr != nil && !errors.Is(existingErr, mongo.ErrNoDocuments) {
+			a.Store.DeleteUIState(ctx, key)
+			a.restorePickerPanel(ctx, msg.From.ID, state, fmt.Sprintf("Could not add the chat: Could not verify whether the destination already exists. %s", html.EscapeString(truncateRunes(existingErr.Error(), 250))), "")
+			return
+		}
 
-		// Revoke all active invites for the old chat before switching.
+		// Every active invite for the old destination must be revoked before its chat ID is replaced.
 		cur, err := a.Store.Issued.Find(ctx, bson.M{"chat_id": target.ChatID, "revoked": false})
-		if err == nil {
-			var failedDetails []string
-			for cur.Next(ctx) {
-				var rec IssuedLink
-				if err := cur.Decode(&rec); err != nil {
-					continue
-				}
-				if !a.revokeRecord(ctx, &rec) {
-					reason := rec.LastRevokeError
-					if reason == "" {
-						reason = "revocation failed"
-					}
-					failedDetails = append(failedDetails, fmt.Sprintf("%s: %s", rec.InviteLink, reason))
-				} else {
-					a.cancelExpiryTask(rec.ID.Hex())
-					_, _ = a.Store.Issued.DeleteOne(ctx, bson.M{"_id": rec.ID})
-				}
+		if err != nil {
+			a.Store.DeleteUIState(ctx, key)
+			a.restorePickerPanel(ctx, msg.From.ID, state, fmt.Sprintf("Could not add the chat: Could not load active invites for the old destination. %s", html.EscapeString(truncateRunes(err.Error(), 250))), "")
+			return
+		}
+
+		var failedDetails []string
+		for cur.Next(ctx) {
+			var rec IssuedLink
+			if err := cur.Decode(&rec); err != nil {
+				failedDetails = append(failedDetails, "could not decode an active invite record: "+err.Error())
+				continue
 			}
-			_ = cur.Close(ctx)
-			if len(failedDetails) > 0 {
-				a.Store.DeleteUIState(ctx, key)
-				detail := truncateRunes(strings.Join(failedDetails, "; "), 500)
-				a.restorePickerPanel(ctx, msg.From.ID, state, "Could not add the chat: "+html.EscapeString("Could not revoke every active invite for the old chat. No replacement was made. "+detail), "")
-				return
+			if !a.revokeRecord(ctx, &rec) {
+				reason := rec.LastRevokeError
+				if reason == "" {
+					reason = "revocation failed"
+				}
+				failedDetails = append(failedDetails, fmt.Sprintf("%s: %s", rec.InviteLink, reason))
+			} else {
+				a.cancelExpiryTask(rec.ID.Hex())
+				_, _ = a.Store.Issued.DeleteOne(ctx, bson.M{"_id": rec.ID})
 			}
+		}
+		if cursorErr := cur.Err(); cursorErr != nil {
+			failedDetails = append(failedDetails, "could not read every active invite record: "+cursorErr.Error())
+		}
+		_ = cur.Close(ctx)
+		if len(failedDetails) > 0 {
+			a.Store.DeleteUIState(ctx, key)
+			detail := truncateRunes(strings.Join(failedDetails, "; "), 500)
+			a.restorePickerPanel(ctx, msg.From.ID, state, "Could not add the chat: "+html.EscapeString("Could not revoke every active invite for the old chat. No replacement was made. "+detail), "")
+			return
 		}
 
 		now := time.Now().UTC()
