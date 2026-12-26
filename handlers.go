@@ -28,8 +28,9 @@ type App struct {
 	expiryMu      sync.Mutex
 	expiryCancels map[string]context.CancelFunc
 
-	broadcastMu      sync.Mutex
-	broadcastCancels map[int64]context.CancelFunc
+	broadcastMu       sync.Mutex
+	broadcastCancels  map[int64]context.CancelFunc
+	broadcastContexts map[int64]context.Context
 }
 
 func NewApp(rootCtx context.Context, bot *Bot, store *Store, ownerIDs map[int64]bool) *App {
@@ -40,6 +41,7 @@ func NewApp(rootCtx context.Context, bot *Bot, store *Store, ownerIDs map[int64]
 		RootCtx:          rootCtx,
 		expiryCancels:    make(map[string]context.CancelFunc),
 		broadcastCancels: make(map[int64]context.CancelFunc),
+		broadcastContexts: make(map[int64]context.Context),
 	}
 }
 
