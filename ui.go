@@ -261,6 +261,28 @@ func shouldShowAddChatButton(backCallback string) bool {
 	return backCallback != "allsettings:chats"
 }
 
+func homeActionForBackCallback(backCallback string) string {
+	if backCallback == "allsettings:chats" {
+		return "addedchats"
+	}
+	return ""
+}
+
+func shouldRefreshHomePanel(action string) bool {
+	return action == "" || action == "addedchats"
+}
+
+func restoredHomeAction(pickerAction, backCallback string) string {
+	switch pickerAction {
+	case "replace":
+		return "detail"
+	case "add_from_chatsroot":
+		return "chatsroot"
+	default:
+		return homeActionForBackCallback(backCallback)
+	}
+}
+
 func mainKeyboard(items []ChatDoc, page int, backCallback string, showAdd bool) *InlineKeyboardMarkup {
 	totalPages := (len(items) + HomePageSize - 1) / HomePageSize
 	if totalPages < 1 {
