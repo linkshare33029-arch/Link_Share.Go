@@ -1382,17 +1382,13 @@ func (a *App) handleCallbackQuery(ctx context.Context, call *CallbackQuery) {
 		return
 	}
 	var pickerState *UIStateDoc
-	pickerCancelled := false
-	if data == "home" || data == "allsettings:chatsroot" || strings.HasPrefix(data, "chat:") {
-		pickerState = a.Store.FindUIState(ctx, fmt.Sprintf("picker:%d", call.From.ID))
-		pickerCancelled = pickerState != nil &&
-			pickerState.PanelChatID == call.Message.Chat.ID &&
-			pickerState.PanelMessageID == call.Message.MessageID &&
-			isPickerBackCallback(pickerState, data)
-	}
 	if data != "add" && !strings.HasPrefix(data, "replace:") {
-		a.closePickerSession(ctx, call.From.ID)
+		pickerState = a.closePickerSession(ctx, call.From.ID)
 	}
+	pickerCancelled := pickerState != nil &&
+		pickerState.PanelChatID == call.Message.Chat.ID &&
+		pickerState.PanelMessageID == call.Message.MessageID &&
+		isPickerBackCallback(pickerState, data)
 
 	switch {
 	case strings.HasPrefix(data, "allsettings:"):
@@ -2002,14 +1998,14 @@ func (a *App) closeReplyKeyboard(ctx context.Context, chatID int64) {
 	}
 }
 
-func (a *App) closePickerSession(ctx context.Context, ownerID int64) {
+func (a *App) closePickerSession(ctx context.Context, ownerID int64) *UIStateDoc {
 	unlock := a.lockPicker(ownerID)
 	defer unlock()
 
 	key := fmt.Sprintf("picker:%d", ownerID)
 	state := a.Store.FindUIState(ctx, key)
 	if state == nil {
-		return
+		return nil
 	}
 	a.Store.DeleteUIState(ctx, key)
 	if state.PromptMessageID != 0 && state.PanelChatID != 0 {
@@ -2023,6 +2019,7 @@ func (a *App) closePickerSession(ctx context.Context, ownerID int64) {
 	if state.PanelChatID != 0 {
 		a.closeReplyKeyboard(ctx, state.PanelChatID)
 	}
+	return state
 }
 
 func (a *App) restorePickerPanel(ctx context.Context, ownerID int64, state *UIStateDoc, keyboardAlreadyClosed bool, notice string, copyLink string) {
