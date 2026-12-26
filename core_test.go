@@ -73,16 +73,7 @@ func TestRandomDeepCodeUsesExactLengthAndAlphabet(t *testing.T) {
 		if len(code) != 25 {
 			t.Fatalf("randomDeepCode(25) length = %d, want 25", len(code))
 		}
-	var hasLower, hasUpper, hasDigit bool
-	for i := 0; i < 100; i++ {
-		code, err := randomDeepCode(25)
-		if err != nil {
-			t.Fatalf("randomDeepCode(25) error = %v", err)
-		}
-		if len(code) != 25 {
-			t.Fatalf("randomDeepCode(25) length = %d, want 25", len(code))
-		}
-		hasLower, hasUpper, hasDigit = false, false, false
+		hasLower, hasUpper, hasDigit := false, false, false
 		for _, char := range code {
 			if !strings.ContainsRune(alphabet, char) {
 				t.Fatalf("randomDeepCode returned unsupported character %q in %q", char, code)
