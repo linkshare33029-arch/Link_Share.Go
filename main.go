@@ -125,7 +125,9 @@ func main() {
 
 	ownerCommands := []BotCommand{
 		{Command: "start", Description: "Start the Adventure ✨"},
-		{Command: "setttings", Description: "Open all bot settings"},
+		{Command: "owner", Description: "Open the owner panel"},
+		{Command: "admin", Description: "Open the owner panel"},
+		{Command: "settings", Description: "Open all bot settings"},
 		{Command: "set", Description: "Configure Links Post"},
 		{Command: "setstart", Description: "Configure Start Post & About"},
 		{Command: "broadcast", Description: "Broadcast a message to all users"},
