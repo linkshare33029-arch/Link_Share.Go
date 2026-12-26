@@ -75,11 +75,7 @@ func (a *App) startBroadcastTask(ctx context.Context, sourceMsg *Message, chatID
 		return err
 	}
 	if len(recipients) == 0 {
-		_, err := a.Bot.SendMessage(ctx, SendMessageParams{
-			ChatID: chatID,
-			Text:   "<i>No users are saved in the users collection yet.</i>",
-		})
-		return err
+		return fmt.Errorf("no users are saved in the users collection yet")
 	}
 
 	now := time.Now().UTC()
