@@ -81,6 +81,41 @@ func randomSecretToken() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
+const (
+	webhookUpdateWorkers  = 8
+	webhookQueueCapacity  = 256
+	maxWebhookUpdateBytes = 1 << 20
+)
+
+func tryEnqueueUpdate(ctx context.Context, queue chan<- Update, update Update) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case queue <- update:
+		return true
+	default:
+		return false
+	}
+}
+
+func startUpdateWorkers(ctx context.Context, app *App, queue <-chan Update, workers int) {
+	for i := 0; i < workers; i++ {
+		go func() {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case update, ok := <-queue:
+					if !ok {
+						return
+					}
+					app.handleUpdate(update)
+				}
+			}
+		}()
+	}
+}
+
 func main() {
 	log.SetFlags(log.LstdFlags | log.Lshortfile)
 
@@ -196,95 +231,64 @@ func main() {
 	mux.HandleFunc("/", healthHandler)
 	mux.HandleFunc("/health", healthHandler)
 
-	if publicURL != "" {
-		webhookPath := fmt.Sprintf("/telegram/webhook/%d", me.ID)
-		mux.HandleFunc(webhookPath, func(w http.ResponseWriter, r *http.Request) {
-			if r.Method != http.MethodPost {
-				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-				return
-			}
-			if r.Header.Get("X-Telegram-Bot-Api-Secret-Token") != webhookSecret {
-				http.Error(w, "unauthorized", http.StatusUnauthorized)
-				return
-			}
-			var upd Update
-			if err := json.NewDecoder(r.Body).Decode(&upd); err != nil {
-				log.Printf("Failed to decode Telegram webhook update: %v", err)
-				http.Error(w, "bad request", http.StatusBadRequest)
-				return
-			}
-			// Acknowledge webhook immediately and process concurrently in a goroutine.
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte("ok"))
-			go app.handleUpdate(upd)
-		})
-
-		srv := &http.Server{
-			Addr:              "0.0.0.0:" + port,
-			Handler:           mux,
-			ReadHeaderTimeout: 10 * time.Second,
-		}
-		go func() {
-			if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-				log.Fatalf("HTTP server error: %v", err)
-			}
-		}()
-
-		whCtx, whCancel := context.WithTimeout(rootCtx, 15*time.Second)
-		webhookURL := publicURL + webhookPath
-		if err := bot.SetWebhook(whCtx, webhookURL, webhookSecret, allowedUpdates, false); err != nil {
-			whCancel()
-			log.Fatalf("setWebhook failed: %v", err)
-		}
-		whCancel()
-		log.Printf("Webhook active for @%s at %s", me.Username, webhookURL)
-
-		<-rootCtx.Done()
-		log.Println("Shutting down gracefully...")
-		shCtx, shCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer shCancel()
-		_ = srv.Shutdown(shCtx)
-	} else {
-		log.Println("RENDER_EXTERNAL_URL missing; using polling fallback.")
-		// Also expose health server in background for local/container probes.
-		srv := &http.Server{
-			Addr:              "0.0.0.0:" + port,
-			Handler:           mux,
-			ReadHeaderTimeout: 10 * time.Second,
-		}
-		go func() { _ = srv.ListenAndServe() }()
-
-		delCtx, delCancel := context.WithTimeout(rootCtx, 10*time.Second)
-		_ = bot.DeleteWebhook(delCtx, false)
-		delCancel()
-
-		var offset int64
-		for rootCtx.Err() == nil {
-			updates, err := bot.GetUpdates(rootCtx, offset, 50, allowedUpdates)
-			if err != nil {
-				if rootCtx.Err() != nil {
-					break
-				}
-				log.Printf("Polling error: %v", err)
-				retryTimer := time.NewTimer(2 * time.Second)
-				select {
-				case <-rootCtx.Done():
-					retryTimer.Stop()
-					break
-				case <-retryTimer.C:
-					continue
-				}
-				break
-			}
-			for _, upd := range updates {
-				if upd.UpdateID >= offset {
-					offset = upd.UpdateID + 1
-				}
-				go app.handleUpdate(upd)
-			}
-		}
-		shCtx, shCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer shCancel()
-		_ = srv.Shutdown(shCtx)
+	if publicURL == "" {
+		log.Fatal("RENDER_EXTERNAL_URL is required; Link Share runs in webhook-only mode")
 	}
+
+	updateQueue := make(chan Update, webhookQueueCapacity)
+	startUpdateWorkers(rootCtx, app, updateQueue, webhookUpdateWorkers)
+
+	webhookPath := fmt.Sprintf("/telegram/webhook/%d", me.ID)
+	mux.HandleFunc(webhookPath, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if r.Header.Get("X-Telegram-Bot-Api-Secret-Token") != webhookSecret {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxWebhookUpdateBytes)
+		var update Update
+		if err := json.NewDecoder(r.Body).Decode(&update); err != nil {
+			log.Printf("Failed to decode Telegram webhook update: %v", err)
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		if !tryEnqueueUpdate(rootCtx, updateQueue, update) {
+			http.Error(w, "temporarily busy", http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	})
+
+	srv := &http.Server{
+		Addr:              "0.0.0.0:" + port,
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+	go func() {
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Fatalf("HTTP server error: %v", err)
+		}
+	}()
+
+	whCtx, whCancel := context.WithTimeout(rootCtx, 15*time.Second)
+	webhookURL := publicURL + webhookPath
+	if err := bot.SetWebhook(whCtx, webhookURL, webhookSecret, allowedUpdates, false); err != nil {
+		whCancel()
+		log.Fatalf("setWebhook failed: %v", err)
+	}
+	whCancel()
+	log.Printf("Webhook active for @%s at %s with %d workers and queue capacity %d", me.Username, webhookURL, webhookUpdateWorkers, webhookQueueCapacity)
+
+	<-rootCtx.Done()
+	log.Println("Shutting down gracefully...")
+	shCtx, shCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer shCancel()
+	_ = srv.Shutdown(shCtx)
 }
