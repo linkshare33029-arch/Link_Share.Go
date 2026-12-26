@@ -783,8 +783,15 @@ func (a *App) clearOwnerPrompt(ctx context.Context, ownerID int64) {
 	key := fmt.Sprintf("prompt:%d", ownerID)
 	pending := a.Store.FindUIState(ctx, key)
 	a.Store.DeleteUIState(ctx, key)
-	if pending != nil && pending.PromptMessageID != 0 && pending.PanelChatID != 0 {
-		_ = a.Bot.DeleteMessage(ctx, pending.PanelChatID, pending.PromptMessageID)
+	if pending != nil {
+		if pending.PromptMessageID != 0 && pending.PanelChatID != 0 {
+			_ = a.Bot.DeleteMessage(ctx, pending.PanelChatID, pending.PromptMessageID)
+		}
+		for _, messageID := range pending.ExtraPromptMessageIDs {
+			if messageID != 0 && pending.PanelChatID != 0 {
+				_ = a.Bot.DeleteMessage(ctx, pending.PanelChatID, messageID)
+			}
+		}
 	}
 }
 
@@ -847,6 +854,9 @@ func (a *App) snapshotOwnerUI(ctx context.Context, chatID, ownerID int64) *owner
 			}
 		case 4:
 			addPrompt(ownerMessageRef{ChatID: state.PanelChatID, MessageID: state.PromptMessageID})
+			for _, messageID := range state.ExtraPromptMessageIDs {
+				addPrompt(ownerMessageRef{ChatID: state.PanelChatID, MessageID: messageID})
+			}
 		}
 	}
 	return cleanup
@@ -1827,7 +1837,7 @@ func (a *App) restorePickerPanel(ctx context.Context, ownerID int64, state *UISt
 				"prompt_message_id": prompt.MessageID,
 			})
 		}
-		_, _ = a.Bot.SendMessage(ctx, SendMessageParams{
+		if linkMessage, err := a.Bot.SendMessage(ctx, SendMessageParams{
 			ChatID:             state.PanelChatID,
 			Text:               copyLink,
 			LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
@@ -1836,7 +1846,9 @@ func (a *App) restorePickerPanel(ctx context.Context, ownerID int64, state *UISt
 					{Text: smallCapsLabel("Copy"), CopyText: &CopyTextButton{Text: copyLink}},
 				}},
 			},
-		})
+		}); err == nil && linkMessage != nil {
+			a.Store.AddUIStatePrompt(ctx, fmt.Sprintf("prompt:%d", ownerID), linkMessage.MessageID)
+		}
 	} else if notice != "" {
 		if prompt, err := a.Bot.SendMessage(ctx, SendMessageParams{
 			ChatID: state.PanelChatID,
