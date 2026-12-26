@@ -67,6 +67,13 @@ const (
 	inviteRevokeMaxRetries    = 3
 )
 
+func inviteExpiryFromTelegram(requested time.Time, invite *ChatInviteLink) time.Time {
+	if invite != nil && invite.ExpireDate > 0 {
+		return time.Unix(invite.ExpireDate, 0).UTC()
+	}
+	return requested.UTC()
+}
+
 func randomDeepCode(length int) (string, error) {
 	if length <= 0 {
 		return "", fmt.Errorf("deeplink code length must be positive")
@@ -385,10 +392,8 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 		}
 	}
 
-	if err == nil && invite != nil && invite.ExpireDate > 0 {
-		// Schedule against Telegram's returned expiry timestamp, not merely
-		// the requested value, so revocation never starts before the live link expires.
-		expiresAt = time.Unix(invite.ExpireDate, 0).UTC()
+	if err == nil {
+		expiresAt = inviteExpiryFromTelegram(expiresAt, invite)
 	}
 	if err != nil {
 		log.Printf("Invite creation failed for chat %d: %v", chatDoc.ChatID, err)
