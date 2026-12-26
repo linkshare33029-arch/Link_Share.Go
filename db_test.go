@@ -313,7 +313,7 @@ func TestStoreUIStateWriteHelpersAndCleanup(t *testing.T) {
 			mtest.CreateSuccessResponse(),
 			mtest.CreateSuccessResponse(),
 		)
-		store := &Store{UIState: mt.Coll, startConfig: &StartConfig{ID: StartConfigID}}
+		store := &Store{UIState: mt.Coll, Settings: mt.Coll, startConfig: &StartConfig{ID: StartConfigID}}
 		store.AddUIStatePrompt(context.Background(), "picker:1", 55)
 		store.UpsertUIState(context.Background(), "picker:1", bson.M{"message_id": int64(9)})
 		store.DeleteUIState(context.Background(), "picker:1")
