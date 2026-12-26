@@ -1248,7 +1248,7 @@ func (a *App) handleStartAbout(ctx context.Context, call *CallbackQuery) {
 	body := renderAbout(a.Bot.Me)
 	markup := &InlineKeyboardMarkup{
 		InlineKeyboard: [][]InlineKeyboardButton{
-			{{Text: smallCapsLabel("Back"), CallbackData: "start:back"}},
+			{{Text: "❮❮ " + smallCapsLabel("Back"), CallbackData: "start:back"}},
 		},
 	}
 	isMedia := len(call.Message.Photo) > 0 || call.Message.Animation != nil || call.Message.Document != nil
