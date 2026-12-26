@@ -44,7 +44,10 @@ jobs:
         run: go mod download
 
       - name: Run all Go tests
-        run: go test -v -race ./...
+        run: go test -v -race -shuffle=on -coverprofile=coverage.out ./...
+
+      - name: Report test coverage
+        run: go tool cover -func=coverage.out
 
       - name: Run go vet
         run: go vet ./...
