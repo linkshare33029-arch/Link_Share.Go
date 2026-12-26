@@ -309,3 +309,27 @@ func TestSendStartPageDisabledAndFallbackBehavior(t *testing.T) {
 		t.Fatalf("Start page fallback did not retry as text: success/calls=%v/%d", fallbackCalls == 2, fallbackCalls)
 	}
 }
+
+func TestHandleStartInvalidDeepLinkSendsSafeError(t *testing.T) {
+	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
+	mt.Run("unknown code", func(mt *mtest.T) {
+		mt.AddMockResponses(mtest.CreateCursorResponse(0, "test.chats", mtest.FirstBatch))
+		var responseText string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var payload map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&payload)
+			responseText, _ = payload["text"].(string)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true,"result":{}}`))
+		}))
+		defer server.Close()
+
+		store := &Store{Chats: mt.Coll, chatsByCode: make(map[string]ChatDoc)}
+		app := NewApp(context.Background(), &Bot{BaseURL: server.URL + "/", Client: server.Client()}, store, map[int64]bool{})
+		msg := &Message{From: &User{ID: 77}, Chat: &Chat{ID: 77}}
+		app.handleStart(context.Background(), msg, "missing-code")
+		if !strings.Contains(responseText, "invalid or no longer available") {
+			t.Fatalf("invalid deeplink response = %q", responseText)
+		}
+	})
+}
