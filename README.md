@@ -25,7 +25,7 @@
   - Both receive a **2-minute lifetime**. The bot never manually revokes a link before Telegram's returned expiry timestamp. It then makes **3 retries at 30-second intervals** after the initial attempt. Retry count, next retry time, and the last error are persisted in MongoDB so a restart does not reset the retry budget.
   - If all revoke attempts fail, the exact error, chat, and invite are reported to every owner. The database row is retained until all owner reports are delivered, then deleted.
   - Public/private changes are automatically synced passively from incoming chat updates and asynchronously on deeplink tap.
-- **Bounded Webhook Processing:** 8 workers and a 256-update queue cap memory use. Updates are acknowledged only after queue admission; when full, the service returns `503` so Telegram can retry. Webhook bodies are capped at 1 MiB.
+- **Bounded Webhook Processing:** 8 workers and a 256-update 128-update queue cap memory use. Updates are acknowledged only after queue admission; when full, the service returns `503` so Telegram can retry. Webhook bodies are capped at 256 KiB.
 
 ## Render deployment defaults
 
