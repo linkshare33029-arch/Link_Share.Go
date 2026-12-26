@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"go.mongodb.org/mongo-driver/bson"
 )
 
 func clearOwnerEnv(t *testing.T) {
@@ -259,5 +261,32 @@ func TestRenderStartTextWithoutBotInfo(t *testing.T) {
 	}
 	if got := renderStartText(StartConfig{Text: "Custom text"}, nil, nil); got != "Custom text" {
 		t.Fatalf("custom text without bot information = %q, want unchanged text", got)
+	}
+}
+
+func TestIssuedLinkRetryCheckpointBSONRoundTrip(t *testing.T) {
+	nextRetry := time.Date(2026, 12, 27, 1, 2, 3, 0, time.UTC)
+	original := IssuedLink{
+		InviteLink:      "https://t.me/+example",
+		RevokeAttempts:  2,
+		NextRevokeAt:    &nextRetry,
+		LastRevokeError: "temporary Telegram error",
+	}
+	encoded, err := bson.Marshal(original)
+	if err != nil {
+		t.Fatalf("bson.Marshal() error = %v", err)
+	}
+	var restored IssuedLink
+	if err := bson.Unmarshal(encoded, &restored); err != nil {
+		t.Fatalf("bson.Unmarshal() error = %v", err)
+	}
+	if restored.RevokeAttempts != original.RevokeAttempts {
+		t.Errorf("RevokeAttempts = %d, want %d", restored.RevokeAttempts, original.RevokeAttempts)
+	}
+	if restored.NextRevokeAt == nil || !restored.NextRevokeAt.Equal(nextRetry) {
+		t.Errorf("NextRevokeAt = %v, want %v", restored.NextRevokeAt, nextRetry)
+	}
+	if restored.LastRevokeError != original.LastRevokeError {
+		t.Errorf("LastRevokeError = %q, want %q", restored.LastRevokeError, original.LastRevokeError)
 	}
 }
