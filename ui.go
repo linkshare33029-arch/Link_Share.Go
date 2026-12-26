@@ -389,11 +389,11 @@ func chatsRootKeyboard() *InlineKeyboardMarkup {
 
 func allSettingsKeyboard(includeBack bool) *InlineKeyboardMarkup {
 	rows := [][]InlineKeyboardButton{
-		{{Text: smallCapsLabel("Links Post"), CallbackData: "allsettings:links"}},
 		{
 			{Text: smallCapsLabel("Start"), CallbackData: "allsettings:start"},
 			{Text: smallCapsLabel("Chats"), CallbackData: "allsettings:chats"},
 		},
+		{{Text: smallCapsLabel("Links Post"), CallbackData: "allsettings:links"}},
 	}
 	if includeBack {
 		rows = append(rows, []InlineKeyboardButton{
