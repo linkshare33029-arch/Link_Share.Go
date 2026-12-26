@@ -81,7 +81,7 @@ type ResponseParameters struct {
 
 type floodWaitHandlerKey struct{}
 
-func withFloodWaitHandler(ctx context.Context, handler func(method string, retryAfter int, receivedAt time.Time)) context.Context {
+func withFloodWaitHandler(ctx context.Context, handler func(method string, retryAfter int, receivedAt time.Time) error) context.Context {
 	if handler == nil {
 		return ctx
 	}
@@ -150,8 +150,10 @@ func (b *Bot) callWithClient(ctx context.Context, client *http.Client, method st
 			// operation after an ambiguous network error.
 			if apiErr.ErrorCode == 429 && apiErr.RetryAfter > 0 {
 				receivedAt := time.Now()
-				if handler, ok := ctx.Value(floodWaitHandlerKey{}).(func(string, int, time.Time)); ok {
-					handler(method, apiErr.RetryAfter, receivedAt)
+				if handler, ok := ctx.Value(floodWaitHandlerKey{}).(func(string, int, time.Time) error); ok {
+					if checkpointErr := handler(method, apiErr.RetryAfter, receivedAt); checkpointErr != nil {
+						return fmt.Errorf("telegram %s FloodWait checkpoint failed: %w", method, checkpointErr)
+					}
 				}
 				// Measure retry_after from the instant Telegram's response arrived.
 				// Checkpoint persistence time counts toward the same deadline.
