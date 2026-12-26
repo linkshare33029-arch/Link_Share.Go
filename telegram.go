@@ -71,10 +71,6 @@ func NewBot(token string) *Bot {
 			Transport: transport,
 			Timeout:   30 * time.Second,
 		},
-		PollClient: &http.Client{
-			Transport: transport,
-			Timeout:   65 * time.Second,
-		},
 	}
 }
 
