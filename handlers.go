@@ -1765,7 +1765,7 @@ func (a *App) closePickerSession(ctx context.Context, ownerID int64) {
 	}
 }
 
-func (a *App) restorePickerPanel(ctx context.Context, state *UIStateDoc, notice string, copyLink string) {
+func (a *App) restorePickerPanel(ctx context.Context, ownerID int64, state *UIStateDoc, notice string, copyLink string) {
 	if state == nil {
 		return
 	}
@@ -1816,10 +1816,17 @@ func (a *App) restorePickerPanel(ctx context.Context, state *UIStateDoc, notice 
 		if state.Action == "replace" {
 			successText = "<i>✨ Destination updated successfully. The existing deeplink remains unchanged.</i>"
 		}
-		_, _ = a.Bot.SendMessage(ctx, SendMessageParams{
+		if prompt, err := a.Bot.SendMessage(ctx, SendMessageParams{
 			ChatID: state.PanelChatID,
 			Text:   successText,
-		})
+		}); err == nil && prompt != nil {
+			a.Store.UpsertUIState(ctx, fmt.Sprintf("prompt:%d", ownerID), bson.M{
+				"action":            "picker_result",
+				"panel_chat_id":     state.PanelChatID,
+				"panel_message_id":  state.PanelMessageID,
+				"prompt_message_id": prompt.MessageID,
+			})
+		}
 		_, _ = a.Bot.SendMessage(ctx, SendMessageParams{
 			ChatID:             state.PanelChatID,
 			Text:               copyLink,
@@ -1831,10 +1838,17 @@ func (a *App) restorePickerPanel(ctx context.Context, state *UIStateDoc, notice 
 			},
 		})
 	} else if notice != "" {
-		_, _ = a.Bot.SendMessage(ctx, SendMessageParams{
+		if prompt, err := a.Bot.SendMessage(ctx, SendMessageParams{
 			ChatID: state.PanelChatID,
 			Text:   "<i>" + notice + "</i>",
-		})
+		}); err == nil && prompt != nil {
+			a.Store.UpsertUIState(ctx, fmt.Sprintf("prompt:%d", ownerID), bson.M{
+				"action":            "picker_result",
+				"panel_chat_id":     state.PanelChatID,
+				"panel_message_id":  state.PanelMessageID,
+				"prompt_message_id": prompt.MessageID,
+			})
+		}
 	}
 }
 
@@ -1851,7 +1865,7 @@ func (a *App) handlePickerBack(ctx context.Context, msg *Message) {
 	}
 	_ = a.Bot.DeleteMessage(ctx, msg.Chat.ID, msg.MessageID)
 	a.Store.DeleteUIState(ctx, key)
-	a.restorePickerPanel(ctx, state, "Chat selection cancelled.", "")
+	a.restorePickerPanel(ctx, msg.From.ID, state, "Chat selection cancelled.", "")
 }
 
 func (a *App) handleChatShared(ctx context.Context, msg *Message) {
@@ -1940,28 +1954,28 @@ func (a *App) processChatSelection(ctx context.Context, msg *Message, chatID int
 			err = ownerMemberErr
 		}
 		a.Store.DeleteUIState(ctx, key)
-		a.restorePickerPanel(ctx, state, fmt.Sprintf("Could not add the chat: %s", html.EscapeString(truncateRunes(err.Error(), 300))), "")
+		a.restorePickerPanel(ctx, msg.From.ID, state, fmt.Sprintf("Could not add the chat: %s", html.EscapeString(truncateRunes(err.Error(), 300))), "")
 		return
 	}
 	if chat.Type != "channel" && chat.Type != "group" && chat.Type != "supergroup" {
 		a.Store.DeleteUIState(ctx, key)
-		a.restorePickerPanel(ctx, state, "Only channels, groups, and supergroups can be selected.", "")
+		a.restorePickerPanel(ctx, msg.From.ID, state, "Only channels, groups, and supergroups can be selected.", "")
 		return
 	}
 	if ownerMember.Status != "creator" &&
 		(ownerMember.Status != "administrator" || !ownerMember.CanManageChat) {
 		a.Store.DeleteUIState(ctx, key)
-		a.restorePickerPanel(ctx, state, "You must be an administrator with Manage Chat permission in the selected destination.", "")
+		a.restorePickerPanel(ctx, msg.From.ID, state, "You must be an administrator with Manage Chat permission in the selected destination.", "")
 		return
 	}
 	if botMember.Status != "administrator" && botMember.Status != "creator" {
 		a.Store.DeleteUIState(ctx, key)
-		a.restorePickerPanel(ctx, state, "Please make the bot an administrator in the selected chat and grant it permission to invite users.", "")
+		a.restorePickerPanel(ctx, msg.From.ID, state, "Please make the bot an administrator in the selected chat and grant it permission to invite users.", "")
 		return
 	}
 	if !botMember.CanInviteUsers && botMember.Status != "creator" {
 		a.Store.DeleteUIState(ctx, key)
-		a.restorePickerPanel(ctx, state, "Please grant the bot permission to invite users, then select the chat again.", "")
+		a.restorePickerPanel(ctx, msg.From.ID, state, "Please grant the bot permission to invite users, then select the chat again.", "")
 		return
 	}
 
@@ -1984,7 +1998,7 @@ func (a *App) processChatSelection(ctx context.Context, msg *Message, chatID int
 		var target ChatDoc
 		if err := a.Store.Chats.FindOne(ctx, bson.M{"code": state.TargetCode, "active": true}).Decode(&target); err != nil {
 			a.Store.DeleteUIState(ctx, key)
-			a.restorePickerPanel(ctx, state, "Could not add the chat: The chat selected for replacement could not be found.", "")
+			a.restorePickerPanel(ctx, msg.From.ID, state, "Could not add the chat: The chat selected for replacement could not be found.", "")
 			return
 		}
 		var existing ChatDoc
@@ -1994,7 +2008,7 @@ func (a *App) processChatSelection(ctx context.Context, msg *Message, chatID int
 			if exTitle == "" {
 				exTitle = strconv.FormatInt(chatID, 10)
 			}
-			a.restorePickerPanel(ctx, state, fmt.Sprintf("This chat has already been added: %s", html.EscapeString(exTitle)), "")
+			a.restorePickerPanel(ctx, msg.From.ID, state, fmt.Sprintf("This chat has already been added: %s", html.EscapeString(exTitle)), "")
 			return
 		}
 
@@ -2022,7 +2036,7 @@ func (a *App) processChatSelection(ctx context.Context, msg *Message, chatID int
 			if len(failedDetails) > 0 {
 				a.Store.DeleteUIState(ctx, key)
 				detail := truncateRunes(strings.Join(failedDetails, "; "), 500)
-				a.restorePickerPanel(ctx, state, "Could not add the chat: "+html.EscapeString("Could not revoke every active invite for the old chat. No replacement was made. "+detail), "")
+				a.restorePickerPanel(ctx, msg.From.ID, state, "Could not add the chat: "+html.EscapeString("Could not revoke every active invite for the old chat. No replacement was made. "+detail), "")
 				return
 			}
 		}
@@ -2039,7 +2053,7 @@ func (a *App) processChatSelection(ctx context.Context, msg *Message, chatID int
 			},
 		}); err != nil {
 			a.Store.DeleteUIState(ctx, key)
-			a.restorePickerPanel(ctx, state, fmt.Sprintf("Could not add the chat: %s", html.EscapeString(truncateRunes(err.Error(), 300))), "")
+			a.restorePickerPanel(ctx, msg.From.ID, state, fmt.Sprintf("Could not add the chat: %s", html.EscapeString(truncateRunes(err.Error(), 300))), "")
 			return
 		}
 		linkCode = target.Code
@@ -2051,7 +2065,7 @@ func (a *App) processChatSelection(ctx context.Context, msg *Message, chatID int
 			if exTitle == "" {
 				exTitle = strconv.FormatInt(chatID, 10)
 			}
-			a.restorePickerPanel(ctx, state, fmt.Sprintf("This chat has already been added: %s", html.EscapeString(exTitle)), "")
+			a.restorePickerPanel(ctx, msg.From.ID, state, fmt.Sprintf("This chat has already been added: %s", html.EscapeString(exTitle)), "")
 			return
 		}
 		code := randomDeepCode(25)
@@ -2066,7 +2080,7 @@ func (a *App) processChatSelection(ctx context.Context, msg *Message, chatID int
 		})
 		if err != nil {
 			a.Store.DeleteUIState(ctx, key)
-			a.restorePickerPanel(ctx, state, fmt.Sprintf("Could not add the chat: %s", html.EscapeString(truncateRunes(err.Error(), 300))), "")
+			a.restorePickerPanel(ctx, msg.From.ID, state, fmt.Sprintf("Could not add the chat: %s", html.EscapeString(truncateRunes(err.Error(), 300))), "")
 			return
 		}
 		linkCode = code
@@ -2075,7 +2089,7 @@ func (a *App) processChatSelection(ctx context.Context, msg *Message, chatID int
 	_ = a.Store.ReloadChatsCache(ctx)
 	a.Store.DeleteUIState(ctx, key)
 	deepLink := fmt.Sprintf("https://t.me/%s?start=%s", a.Bot.Me.Username, linkCode)
-	a.restorePickerPanel(ctx, state, "", deepLink)
+	a.restorePickerPanel(ctx, msg.From.ID, state, "", deepLink)
 }
 
 func (a *App) handleChatDetail(ctx context.Context, call *CallbackQuery, code string) {
