@@ -29,7 +29,7 @@ type App struct {
 	expiryMu       sync.Mutex
 	expiryCancels  map[string]context.CancelFunc
 	expiryContexts map[string]context.Context
-	pickerMu       sync.Mutex
+	pickerLocks    sync.Map
 
 	broadcastMu       sync.Mutex
 	broadcastCancels  map[int64]context.CancelFunc
@@ -51,6 +51,13 @@ func NewApp(rootCtx context.Context, bot *Bot, store *Store, ownerIDs map[int64]
 
 func (a *App) isOwner(userID int64) bool {
 	return a.OwnerIDs[userID]
+}
+
+func (a *App) lockPicker(ownerID int64) func() {
+	value, _ := a.pickerLocks.LoadOrStore(ownerID, &sync.Mutex{})
+	lock := value.(*sync.Mutex)
+	lock.Lock()
+	return lock.Unlock
 }
 
 func randomRequestID() int64 {
@@ -1996,8 +2003,8 @@ func (a *App) closeReplyKeyboard(ctx context.Context, chatID int64) {
 }
 
 func (a *App) closePickerSession(ctx context.Context, ownerID int64) {
-	a.pickerMu.Lock()
-	defer a.pickerMu.Unlock()
+	unlock := a.lockPicker(ownerID)
+	defer unlock()
 
 	key := fmt.Sprintf("picker:%d", ownerID)
 	state := a.Store.FindUIState(ctx, key)
@@ -2122,8 +2129,8 @@ func (a *App) handlePickerBack(ctx context.Context, msg *Message) {
 	if msg.From == nil || !a.isOwner(msg.From.ID) {
 		return
 	}
-	a.pickerMu.Lock()
-	defer a.pickerMu.Unlock()
+	unlock := a.lockPicker(msg.From.ID)
+	defer unlock()
 	key := fmt.Sprintf("picker:%d", msg.From.ID)
 	state := a.Store.FindUIState(ctx, key)
 	if state == nil {
@@ -2169,8 +2176,8 @@ func (a *App) processChatSelection(ctx context.Context, msg *Message, chatID int
 	if msg == nil || msg.From == nil || !a.isOwner(msg.From.ID) || msg.Chat == nil {
 		return
 	}
-	a.pickerMu.Lock()
-	defer a.pickerMu.Unlock()
+	unlock := a.lockPicker(msg.From.ID)
+	defer unlock()
 	key := fmt.Sprintf("picker:%d", msg.From.ID)
 	state := a.Store.FindUIState(ctx, key)
 	if state == nil || msg.Chat.ID != state.PanelChatID {
