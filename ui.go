@@ -283,6 +283,22 @@ func restoredHomeAction(pickerAction, backCallback string) string {
 	}
 }
 
+func isPickerBackCallback(state *UIStateDoc, callback string) bool {
+	if state == nil {
+		return false
+	}
+	switch state.Action {
+	case "replace":
+		return callback == "chat:"+state.TargetCode
+	case "add_from_chatsroot":
+		return callback == "allsettings:chatsroot"
+	case "add_from_home":
+		return callback == "home"
+	default:
+		return false
+	}
+}
+
 func mainKeyboard(items []ChatDoc, page int, backCallback string, showAdd bool) *InlineKeyboardMarkup {
 	totalPages := (len(items) + HomePageSize - 1) / HomePageSize
 	if totalPages < 1 {
