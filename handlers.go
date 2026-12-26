@@ -64,19 +64,21 @@ const (
 	inviteRevokeMaxRetries    = 3
 )
 
-func randomDeepCode(length int) string {
+func randomDeepCode(length int) (string, error) {
+	if length <= 0 {
+		return "", fmt.Errorf("deeplink code length must be positive")
+	}
 	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 	out := make([]byte, length)
 	max := big.NewInt(int64(len(alphabet)))
 	for i := 0; i < length; i++ {
 		n, err := rand.Int(rand.Reader, max)
 		if err != nil {
-			out[i] = alphabet[int(time.Now().UnixNano()+int64(i))%len(alphabet)]
-		} else {
-			out[i] = alphabet[n.Int64()]
+			return "", fmt.Errorf("generate secure deeplink code: %w", err)
 		}
+		out[i] = alphabet[n.Int64()]
 	}
-	return string(out)
+	return string(out), nil
 }
 
 func parseCommand(text string) (cmd string, arg string, ok bool) {
@@ -2087,8 +2089,13 @@ func (a *App) processChatSelection(ctx context.Context, msg *Message, chatID int
 			a.restorePickerPanel(ctx, msg.From.ID, state, fmt.Sprintf("This chat has already been added: %s", html.EscapeString(exTitle)), "")
 			return
 		}
-		code := randomDeepCode(25)
-		_, err := a.Store.Chats.InsertOne(ctx, ChatDoc{
+		code, err := randomDeepCode(25)
+		if err != nil {
+			a.Store.DeleteUIState(ctx, key)
+			a.restorePickerPanel(ctx, msg.From.ID, state, "Could not add the chat: Secure link generation failed. Please try again.", "")
+			return
+		}
+		_, err = a.Store.Chats.InsertOne(ctx, ChatDoc{
 			ChatID:    chatID,
 			Title:     title,
 			Code:      code,
