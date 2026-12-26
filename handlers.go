@@ -1856,12 +1856,22 @@ func (a *App) handleReplaceMenu(ctx context.Context, call *CallbackQuery, code s
 		return
 	}
 	_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "", false)
-	backCallback := "chat:" + code
+	panelBack := "home"
+	parentBack := "home"
+	homeState := a.Store.FindUIState(ctx, fmt.Sprintf("home:%d", call.Message.Chat.ID))
+	homePage := 0
+	if homeState != nil {
+		homePage = homeState.Page
+		if homeState.BackCallback != "" {
+			parentBack = homeState.BackCallback
+		}
+	}
+	panelBack = "chat:" + code
 	a.editPanel(
 		ctx,
 		call.Message,
 		"<b><u>REPLACE CHAT</u></b>\n\n<i>Select the replacement channel or group. The existing deeplink will remain unchanged.</i>",
-		pickerPanelKeyboard(backCallback),
+		pickerPanelKeyboard(panelBack),
 	)
 	prompt, err := a.Bot.SendMessage(ctx, SendMessageParams{
 		ChatID:      call.Message.Chat.ID,
@@ -1871,11 +1881,6 @@ func (a *App) handleReplaceMenu(ctx context.Context, call *CallbackQuery, code s
 	if err != nil {
 		return
 	}
-	homeState := a.Store.FindUIState(ctx, fmt.Sprintf("home:%d", call.Message.Chat.ID))
-	homePage := 0
-	if homeState != nil {
-		homePage = homeState.Page
-	}
 	a.Store.UpsertUIState(ctx, fmt.Sprintf("picker:%d", call.From.ID), bson.M{
 		"action":            "replace",
 		"target_code":       code,
@@ -1883,7 +1888,7 @@ func (a *App) handleReplaceMenu(ctx context.Context, call *CallbackQuery, code s
 		"panel_chat_id":     call.Message.Chat.ID,
 		"panel_message_id":  call.Message.MessageID,
 		"home_page":         homePage,
-		"back_callback":     backCallback,
+		"back_callback":     parentBack,
 	})
 }
 
@@ -1934,12 +1939,12 @@ func (a *App) restorePickerPanel(ctx context.Context, state *UIStateDoc, notice 
 	var restoreBody string
 	var restoreMarkup *InlineKeyboardMarkup
 	switch {
-	case strings.HasPrefix(state.BackCallback, "chat:"):
-		code := strings.TrimPrefix(state.BackCallback, "chat:")
+	case state.Action == "replace" && state.TargetCode != "":
+		code := state.TargetCode
 		if item, ok := a.Store.GetChatByCodeCached(code); ok {
 			deepLink := fmt.Sprintf("https://t.me/%s?start=%s", a.Bot.Me.Username, code)
 			restoreBody = chatDetailBody(item, deepLink)
-			restoreMarkup = detailKeyboard(code)
+			restoreMarkup = detailKeyboard(code, state.BackCallback)
 		}
 	case state.BackCallback == "allsettings:chatsroot":
 		restoreBody = chatsRootBody()
@@ -2211,8 +2216,12 @@ func (a *App) handleChatDetail(ctx context.Context, call *CallbackQuery, code st
 		return
 	}
 	deepLink := fmt.Sprintf("https://t.me/%s?start=%s", a.Bot.Me.Username, code)
+	backCallback := "home"
+	if state := a.Store.FindUIState(ctx, fmt.Sprintf("home:%d", call.Message.Chat.ID)); state != nil && state.BackCallback != "" {
+		backCallback = state.BackCallback
+	}
 	_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "", false)
-	a.editPanel(ctx, call.Message, chatDetailBody(item, deepLink), detailKeyboard(code))
+	a.editPanel(ctx, call.Message, chatDetailBody(item, deepLink), detailKeyboard(code, backCallback))
 }
 
 func (a *App) handleSettingsCallback(ctx context.Context, call *CallbackQuery) {
