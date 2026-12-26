@@ -44,7 +44,7 @@ func (a *App) updateBroadcastTask(task *BroadcastTaskDoc) error {
 	persistCtx, cancel := context.WithTimeout(a.RootCtx, 10*time.Second)
 	defer cancel()
 	_, err := a.Store.BroadcastTasks.UpdateOne(persistCtx, bson.M{
-		"_id": task.ID,
+		"_id":    task.ID,
 		"status": bson.M{"$ne": "cancelled"},
 	}, bson.M{
 		"$set": bson.M{
@@ -361,10 +361,10 @@ func (a *App) cancelBroadcast(ctx context.Context, ownerID, chatID int64) bool {
 
 	taskResult, taskErr := a.Store.BroadcastTasks.UpdateMany(ctx, bson.M{
 		"owner_id": ownerID,
-		"status": bson.M{"$in": bson.A{"running", "flood_wait", "copy_in_flight", "pin_in_flight"}},
+		"status":   bson.M{"$in": bson.A{"running", "flood_wait", "copy_in_flight", "pin_in_flight"}},
 	}, bson.M{"$set": bson.M{
-		"status": "cancelled",
-		"retry_at": nil,
+		"status":     "cancelled",
+		"retry_at":   nil,
 		"last_error": "cancelled by owner",
 		"updated_at": time.Now().UTC(),
 	}})
@@ -473,7 +473,7 @@ func (a *App) handleCancelCommand(ctx context.Context, msg *Message) {
 	var task BroadcastTaskDoc
 	if err := a.Store.BroadcastTasks.FindOne(ctx, bson.M{
 		"owner_id": ownerID,
-		"status": bson.M{"$in": bson.A{"running", "flood_wait", "copy_in_flight", "pin_in_flight"}},
+		"status":   bson.M{"$in": bson.A{"running", "flood_wait", "copy_in_flight", "pin_in_flight"}},
 	}).Decode(&task); err == nil {
 		hadTask = true
 	}
