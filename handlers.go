@@ -2368,8 +2368,8 @@ func (a *App) handleCfgPrompt(ctx context.Context, call *CallbackQuery, action s
 		now := time.Now().UTC()
 		a.Store.UpsertUIState(ctx, fmt.Sprintf("prompt:%d", call.From.ID), bson.M{
 			"action":                   action,
-			"panel_chat_id":     call.Message.Chat.ID,
-			"panel_message_id":  call.Message.MessageID,
+			"panel_chat_id":            call.Message.Chat.ID,
+			"panel_message_id":         call.Message.MessageID,
 			"prompt_message_id":        prompt.MessageID,
 			"extra_prompt_message_ids": []int64{},
 			"updated_at":               now,
