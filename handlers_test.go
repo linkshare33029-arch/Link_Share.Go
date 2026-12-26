@@ -422,12 +422,12 @@ func TestExpireOneLinkDeliversFailureReportToEveryOwnerBeforeDeleting(t *testing
 			OwnerIDs: map[int64]bool{111: true, 222: true},
 		}
 		record := IssuedLink{
-			ID:             primitive.NewObjectID(),
-			ChatID:         -100123,
-			ChatTitle:      "Announcements",
-			InviteLink:     "https://t.me/+failed",
-			ExpiresAt:      time.Now().Add(-time.Second),
-			RevokeAttempts: 1 + inviteRevokeMaxRetries,
+			ID:              primitive.NewObjectID(),
+			ChatID:          -100123,
+			ChatTitle:       "Announcements",
+			InviteLink:      "https://t.me/+failed",
+			ExpiresAt:       time.Now().Add(-time.Second),
+			RevokeAttempts:  1 + inviteRevokeMaxRetries,
 			LastRevokeError: "Bad Request: CHAT_ADMIN_REQUIRED",
 		}
 		app.expireOneLink(context.Background(), record.ID.Hex(), record)
