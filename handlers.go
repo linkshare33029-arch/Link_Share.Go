@@ -1216,9 +1216,10 @@ func (a *App) handleCallbackQuery(ctx context.Context, call *CallbackQuery) {
 	case strings.HasPrefix(data, "home:page:"):
 		a.handleHomePageNav(ctx, call, strings.TrimPrefix(data, "home:page:"))
 	case data == "home":
-		a.clearOwnerPrompt(ctx, call.From.ID)
 		_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "", false)
-		a.renderHome(ctx, call.Message, true)
+		if a.renderHome(ctx, call.Message, true) {
+			a.clearOwnerPrompt(ctx, call.From.ID)
+		}
 	case data == "add":
 		a.handleAddMenu(ctx, call)
 	case strings.HasPrefix(data, "replace:"):
@@ -1310,23 +1311,25 @@ func (a *App) handleStartBack(ctx context.Context, call *CallbackQuery) {
 }
 
 func (a *App) handleAllSettingsNav(ctx context.Context, call *CallbackQuery, action string) {
-	a.clearOwnerPrompt(ctx, call.From.ID)
 	_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "", false)
 	chatID := call.Message.Chat.ID
+	updated := false
 
 	switch action {
 	case "links":
-		body := "<b><i>LINKS POST</i></b>\n\n<i>Edit caption, media, and button using the options below.</i>"
-		a.editPanel(ctx, call.Message, body, settingsKeyboard("allsettings:home"))
+		body := "<b><u>LINKS POST</u></b>\n\n<i>Customize the caption, media, and button for generated invite posts.</i>"
+		updated = a.editPanel(ctx, call.Message, body, settingsKeyboard("allsettings:home"))
 	case "start":
-		a.showStartSettings(ctx, call.Message, "allsettings:home")
+		updated = a.showStartSettings(ctx, call.Message, "allsettings:home")
 	case "chats", "chatsroot":
-		a.editPanel(ctx, call.Message, chatsRootBody(), chatsRootKeyboard())
-		a.Store.UpsertUIState(ctx, fmt.Sprintf("home:%d", chatID), bson.M{
-			"message_id":    call.Message.MessageID,
-			"page":          0,
-			"back_callback": "allsettings:chatsroot",
-		})
+		updated = a.editPanel(ctx, call.Message, chatsRootBody(), chatsRootKeyboard())
+		if updated {
+			a.Store.UpsertUIState(ctx, fmt.Sprintf("home:%d", chatID), bson.M{
+				"message_id": call.Message.MessageID,
+				"page": 0,
+				"back_callback": "allsettings:chatsroot",
+			})
+		}
 	case "addedchats":
 		items := a.Store.GetActiveChatsCached()
 		homeState := a.Store.FindUIState(ctx, fmt.Sprintf("home:%d", chatID))
@@ -1334,17 +1337,24 @@ func (a *App) handleAllSettingsNav(ctx context.Context, call *CallbackQuery, act
 		if homeState != nil {
 			page = homeState.Page
 		}
-		a.editPanel(ctx, call.Message, homeText(), mainKeyboard(items, page, "allsettings:chats", false))
-		a.Store.UpsertUIState(ctx, fmt.Sprintf("home:%d", chatID), bson.M{
-			"message_id":    call.Message.MessageID,
-			"page":          page,
-			"back_callback": "allsettings:chats",
-		})
+		updated = a.editPanel(ctx, call.Message, homeText(), mainKeyboard(items, page, "allsettings:chats", false))
+		if updated {
+			a.Store.UpsertUIState(ctx, fmt.Sprintf("home:%d", chatID), bson.M{
+				"message_id": call.Message.MessageID,
+				"page": page,
+				"back_callback": "allsettings:chats",
+			})
+		}
 	case "home":
-		a.editPanel(ctx, call.Message, allSettingsBody(a.Bot.Me), allSettingsKeyboard(false))
-		a.Store.UpsertUIState(ctx, fmt.Sprintf("settings:%d", chatID), bson.M{"settings_root": true})
+		updated = a.editPanel(ctx, call.Message, allSettingsBody(a.Bot.Me), allSettingsKeyboard(false))
+		if updated {
+			a.Store.UpsertUIState(ctx, fmt.Sprintf("settings:%d", chatID), bson.M{"settings_root": true})
+		}
 	case "back":
-		a.renderHome(ctx, call.Message, true)
+		updated = a.renderHome(ctx, call.Message, true)
+	}
+	if updated {
+		a.clearOwnerPrompt(ctx, call.From.ID)
 	}
 }
 
@@ -1354,14 +1364,15 @@ func (a *App) handleCommandsPageNav(ctx context.Context, call *CallbackQuery, pa
 		_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "Invalid page", true)
 		return
 	}
-	a.clearOwnerPrompt(ctx, call.From.ID)
 	body, markup, page := commandsPage(page)
 	_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "", false)
-	a.editPanel(ctx, call.Message, body, markup)
-	a.Store.UpsertUIState(ctx, fmt.Sprintf("commands:%d", call.Message.Chat.ID), bson.M{
-		"message_id": call.Message.MessageID,
-		"page":       page,
-	})
+	if a.editPanel(ctx, call.Message, body, markup) {
+		a.Store.UpsertUIState(ctx, fmt.Sprintf("commands:%d", call.Message.Chat.ID), bson.M{
+			"message_id": call.Message.MessageID,
+			"page": page,
+		})
+		a.clearOwnerPrompt(ctx, call.From.ID)
+	}
 }
 
 func (a *App) handleStartCfgCallback(ctx context.Context, call *CallbackQuery, action string) {
@@ -1549,7 +1560,6 @@ func (a *App) handleHomePageNav(ctx context.Context, call *CallbackQuery, pageSt
 	if page < 0 {
 		page = 0
 	}
-	a.clearOwnerPrompt(ctx, call.From.ID)
 	items := a.Store.GetActiveChatsCached()
 	totalPages := (len(items) + HomePageSize - 1) / HomePageSize
 	if totalPages < 1 {
@@ -1570,12 +1580,14 @@ func (a *App) handleHomePageNav(ctx context.Context, call *CallbackQuery, pageSt
 	if backCallback == "" && settingsState != nil && settingsState.SettingsRoot {
 		backCallback = "allsettings:home"
 	}
-	a.editPanel(ctx, call.Message, homeText(), mainKeyboard(items, page, backCallback, backCallback != "allsettings:chats"))
-	a.Store.UpsertUIState(ctx, fmt.Sprintf("home:%d", chatID), bson.M{
-		"message_id":    call.Message.MessageID,
-		"page":          page,
-		"back_callback": backCallback,
-	})
+	if a.editPanel(ctx, call.Message, homeText(), mainKeyboard(items, page, backCallback, backCallback != "allsettings:chats")) {
+		a.Store.UpsertUIState(ctx, fmt.Sprintf("home:%d", chatID), bson.M{
+			"message_id": call.Message.MessageID,
+			"page": page,
+			"back_callback": backCallback,
+		})
+		a.clearOwnerPrompt(ctx, call.From.ID)
+	}
 }
 
 func pickerReplyKeyboard() *ReplyKeyboardMarkup {
@@ -2033,7 +2045,6 @@ func (a *App) handleChatDetail(ctx context.Context, call *CallbackQuery, code st
 }
 
 func (a *App) handleSettingsCallback(ctx context.Context, call *CallbackQuery) {
-	a.clearOwnerPrompt(ctx, call.From.ID)
 	chatID := call.Message.Chat.ID
 	state := a.Store.FindUIState(ctx, fmt.Sprintf("settings:%d", chatID))
 	homeState := a.Store.FindUIState(ctx, fmt.Sprintf("home:%d", chatID))
@@ -2044,7 +2055,9 @@ func (a *App) handleSettingsCallback(ctx context.Context, call *CallbackQuery) {
 		backCallback = "home"
 	}
 	_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "", false)
-	a.showSettings(ctx, call.Message, backCallback)
+	if a.showSettings(ctx, call.Message, backCallback) {
+		a.clearOwnerPrompt(ctx, call.From.ID)
+	}
 }
 
 func (a *App) handleCfgDefault(ctx context.Context, call *CallbackQuery) {
