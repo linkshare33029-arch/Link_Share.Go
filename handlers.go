@@ -58,6 +58,12 @@ func randomRequestID() int64 {
 	return n.Int64() + 1
 }
 
+const (
+	inviteLinkTTL            = 2 * time.Minute
+	inviteRevokeRetryInterval = 30 * time.Second
+	inviteRevokeMaxRetries    = 3
+)
+
 func randomDeepCode(length int) string {
 	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 	out := make([]byte, length)
@@ -331,7 +337,7 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 		cfg = defaultPostConfig()
 	}
 
-	expiresAt := time.Now().UTC().Add(2 * time.Minute)
+	expiresAt := time.Now().UTC().Add(inviteLinkTTL)
 	inviteName := fmt.Sprintf("LS-%d", msg.From.ID)
 	if len(inviteName) > 32 {
 		inviteName = inviteName[:32]
@@ -680,7 +686,7 @@ func (a *App) expireOneLink(taskCtx context.Context, key string, rec IssuedLink)
 	}
 
 	lastError := "Unknown revoke failure"
-	for attempt := 0; attempt < 4; attempt++ {
+	for attempt := 0; attempt < 1+inviteRevokeMaxRetries; attempt++ {
 		if taskCtx.Err() != nil {
 			return
 		}
@@ -698,8 +704,8 @@ func (a *App) expireOneLink(taskCtx context.Context, key string, rec IssuedLink)
 		} else {
 			lastError = "Telegram did not confirm revocation; no API error text was returned."
 		}
-		if attempt < 3 {
-			timer := time.NewTimer(30 * time.Second)
+		if attempt < inviteRevokeMaxRetries {
+			timer := time.NewTimer(inviteRevokeRetryInterval)
 			select {
 			case <-taskCtx.Done():
 				timer.Stop()
@@ -724,6 +730,7 @@ func (a *App) expireOneLink(taskCtx context.Context, key string, rec IssuedLink)
 		rec.ChatID,
 		html.EscapeString(rec.InviteLink),
 		html.EscapeString(lastError),
+		inviteRevokeMaxRetries,
 	)
 	notifyCtx, cancel := context.WithTimeout(a.RootCtx, 20*time.Second)
 	defer cancel()
