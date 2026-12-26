@@ -2082,7 +2082,12 @@ func (a *App) handleOwnerInput(ctx context.Context, msg *Message) {
 				ChatID: bState.ChatID,
 				Text:   "<i>Could not start the broadcast task. Please try again.</i>",
 			})
+			return
 		}
+		_, _ = a.Bot.SendMessage(ctx, SendMessageParams{
+			ChatID: bState.ChatID,
+			Text:   "<i>✨ Broadcast started successfully.</i>",
+		})
 		// Keep the source message intact: CopyMessage requires the original
 		// Telegram message ID to remain available while the task is running.
 		return
