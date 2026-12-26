@@ -150,7 +150,7 @@ func (a *App) handleMessage(ctx context.Context, msg *Message) {
 			a.beginBroadcast(ctx, msg, false)
 		case "/pbroadcast":
 			a.beginBroadcast(ctx, msg, true)
-		case "/setttings":
+		case "/owner", "/admin", "/settings", "/setttings":
 			a.handleAllSettingsCommand(ctx, msg)
 		case "/commands":
 			a.handleCommandsCommand(ctx, msg)
