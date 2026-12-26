@@ -81,7 +81,7 @@ type ResponseParameters struct {
 
 type floodWaitHandlerKey struct{}
 
-func withFloodWaitHandler(ctx context.Context, handler func(method string, retryAfter int)) context.Context {
+func withFloodWaitHandler(ctx context.Context, handler func(method string, retryAfter int, receivedAt time.Time)) context.Context {
 	if handler == nil {
 		return ctx
 	}
@@ -149,19 +149,29 @@ func (b *Bot) callWithClient(ctx context.Context, client *http.Client, method st
 			// this confirmed-not-processed response; never blindly repeat an
 			// operation after an ambiguous network error.
 			if apiErr.ErrorCode == 429 && apiErr.RetryAfter > 0 {
-				if handler, ok := ctx.Value(floodWaitHandlerKey{}).(func(string, int)); ok {
-					handler(method, apiErr.RetryAfter)
+				receivedAt := time.Now()
+				if handler, ok := ctx.Value(floodWaitHandlerKey{}).(func(string, int, time.Time)); ok {
+					handler(method, apiErr.RetryAfter, receivedAt)
 				}
-				timer := time.NewTimer(time.Duration(apiErr.RetryAfter) * time.Second)
-				select {
-				case <-ctx.Done():
-					if !timer.Stop() {
-						<-timer.C
+				// Measure retry_after from the instant Telegram's response arrived.
+				// Checkpoint persistence time counts toward the same deadline.
+				deadline := receivedAt.Add(time.Duration(apiErr.RetryAfter) * time.Second)
+				delay := time.Until(deadline)
+				if delay > 0 {
+					timer := time.NewTimer(delay)
+					select {
+					case <-ctx.Done():
+						if !timer.Stop() {
+							select {
+							case <-timer.C:
+							default:
+							}
+						}
+						return ctx.Err()
+					case <-timer.C:
 					}
-					return ctx.Err()
-				case <-timer.C:
-					continue
 				}
+				continue
 			}
 			return apiErr
 		}
