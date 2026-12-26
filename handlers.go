@@ -59,7 +59,7 @@ func randomRequestID() int64 {
 }
 
 const (
-	inviteLinkTTL            = 2 * time.Minute
+	inviteLinkTTL             = 2 * time.Minute
 	inviteRevokeRetryInterval = 30 * time.Second
 	inviteRevokeMaxRetries    = 3
 )
