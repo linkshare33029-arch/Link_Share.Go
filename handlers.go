@@ -1556,8 +1556,7 @@ func (a *App) handleHomePageNav(ctx context.Context, call *CallbackQuery, pageSt
 
 func pickerReplyKeyboard() *ReplyKeyboardMarkup {
 	userRights := &ChatAdministratorRights{
-		CanManageChat:  true,
-		CanInviteUsers: true,
+		CanManageChat: true,
 	}
 	botRights := &ChatAdministratorRights{
 		CanInviteUsers: true,
@@ -1600,6 +1599,7 @@ func (a *App) handleAddMenu(ctx context.Context, call *CallbackQuery) {
 		}
 	}
 	homeState := a.Store.FindUIState(ctx, fmt.Sprintf("home:%d", call.Message.Chat.ID))
+	settingsState := a.Store.FindUIState(ctx, fmt.Sprintf("settings:%d", call.Message.Chat.ID))
 	homePage := 0
 	backCallback := "home"
 	if homeState != nil {
@@ -1607,6 +1607,9 @@ func (a *App) handleAddMenu(ctx context.Context, call *CallbackQuery) {
 		if homeState.BackCallback != "" {
 			backCallback = homeState.BackCallback
 		}
+	}
+	if settingsState != nil && settingsState.SettingsRoot {
+		backCallback = "allsettings:chatsroot"
 	}
 	a.editPanel(
 		ctx,
