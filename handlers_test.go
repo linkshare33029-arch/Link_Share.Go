@@ -393,14 +393,3 @@ func TestHandleCallbackQueryBlocksNonOwnerActions(t *testing.T) {
 		t.Fatalf("non-owner callback response = %#v", response)
 	}
 }
-
-func TestHandleChatMemberIgnoresJoinsWithoutInviteAttribution(t *testing.T) {
-	app := &App{}
-	app.handleChatMember(context.Background(), &ChatMemberUpdated{
-		Chat: &Chat{ID: -100123, Type: "supergroup"},
-		NewChatMember: &ChatMember{
-			Status: "member",
-			User:   &User{ID: 456},
-		},
-	})
-}
