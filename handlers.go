@@ -865,19 +865,8 @@ func (a *App) handleChatMember(ctx context.Context, upd *ChatMemberUpdated) {
 			found = true
 		}
 	}
-	if !found && upd.NewChatMember.User != nil {
-		if err := a.Store.Issued.FindOne(
-			ctx,
-			bson.M{
-				"chat_id": upd.Chat.ID,
-				"user_id": upd.NewChatMember.User.ID,
-				"revoked": false,
-			},
-			options.FindOne().SetSort(bson.D{{Key: "created_at", Value: -1}}),
-		).Decode(&rec); err == nil {
-			found = true
-		}
-	}
+	// Only revoke when Telegram identifies the exact invite link used. A
+	// user joining by another route must not invalidate an unrelated link.
 	if found && a.revokeRecord(ctx, &rec) {
 		a.cancelExpiryTask(rec.ID.Hex())
 		_, _ = a.Store.Issued.DeleteOne(ctx, bson.M{"_id": rec.ID})
