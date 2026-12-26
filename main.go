@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -101,9 +102,12 @@ func tryEnqueueUpdate(ctx context.Context, queue chan<- Update, update Update) b
 	}
 }
 
-func startUpdateWorkers(ctx context.Context, app *App, queue <-chan Update, workers int) {
+func startUpdateWorkers(ctx context.Context, queue <-chan Update, workers int, handle func(Update)) *sync.WaitGroup {
+	var done sync.WaitGroup
+	done.Add(workers)
 	for i := 0; i < workers; i++ {
 		go func() {
+			defer done.Done()
 			for {
 				select {
 				case <-ctx.Done():
@@ -112,11 +116,12 @@ func startUpdateWorkers(ctx context.Context, app *App, queue <-chan Update, work
 					if !ok {
 						return
 					}
-					app.handleUpdate(update)
+					handle(update)
 				}
 			}
 		}()
 	}
+	return &done
 }
 
 func main() {
@@ -239,7 +244,7 @@ func main() {
 	}
 
 	updateQueue := make(chan Update, webhookQueueCapacity)
-	startUpdateWorkers(rootCtx, app, updateQueue, webhookUpdateWorkers)
+	workersDone := startUpdateWorkers(rootCtx, updateQueue, webhookUpdateWorkers, app.handleUpdate)
 
 	webhookPath := fmt.Sprintf("/telegram/webhook/%d", me.ID)
 	mux.HandleFunc(webhookPath, func(w http.ResponseWriter, r *http.Request) {
@@ -294,4 +299,5 @@ func main() {
 	shCtx, shCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer shCancel()
 	_ = srv.Shutdown(shCtx)
+	workersDone.Wait()
 }
