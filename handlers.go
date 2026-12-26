@@ -174,20 +174,12 @@ func (a *App) handleStart(ctx context.Context, msg *Message, code string) {
 		return
 	}
 	owner := a.isOwner(msg.From.ID)
+	var cleanup *ownerUICleanup
+	if owner {
+		cleanup = a.snapshotOwnerUI(ctx, msg.Chat.ID, msg.From.ID)
+	}
 
 	if code != "" {
-		// For deeplinks, deliver the link immediately (0ms DB wait even for owners).
-		// Owner UI cleanup runs concurrently in the background.
-		if owner {
-			msgCopy := *msg
-			go func() {
-				cCtx, cCancel := context.WithTimeout(a.RootCtx, 15*time.Second)
-				defer cCancel()
-				a.cancelBroadcast(cCtx, msgCopy.From.ID, msgCopy.Chat.ID)
-				oldPanelIDs := a.clearOwnerPanels(cCtx, msgCopy.Chat.ID, msgCopy.From.ID)
-				a.finishOwnerCommand(cCtx, &msgCopy, oldPanelIDs, 0)
-			}()
-		}
 		doc, ok := a.Store.GetChatByCodeCached(code)
 		if !ok {
 			// Fallback to DB in case an external process added a chat.
@@ -209,34 +201,32 @@ func (a *App) handleStart(ctx context.Context, msg *Message, code string) {
 			})
 			return
 		}
-		a.sendFreshLink(ctx, msg, doc)
+		if a.sendFreshLink(ctx, msg, doc) && owner {
+			a.cancelBroadcast(ctx, msg.From.ID, msg.Chat.ID)
+			a.finishOwnerCommandAfterResponse(ctx, msg, cleanup, ownerMessageRef{})
+		}
 		return
 	}
 
-	var oldPanelIDs []int64
-	if owner {
+	if a.sendStartPage(ctx, msg) && owner {
 		a.cancelBroadcast(ctx, msg.From.ID, msg.Chat.ID)
-		oldPanelIDs = a.clearOwnerPanels(ctx, msg.Chat.ID, msg.From.ID)
-	}
-	a.sendStartPage(ctx, msg)
-	if owner {
-		a.finishOwnerCommand(ctx, msg, oldPanelIDs, 0)
+		a.finishOwnerCommandAfterResponse(ctx, msg, cleanup, ownerMessageRef{})
 	}
 }
 
-func (a *App) sendStartPage(ctx context.Context, msg *Message) {
+func (a *App) sendStartPage(ctx context.Context, msg *Message) bool {
 	protectContent := msg.From != nil && !a.isOwner(msg.From.ID)
 	cfg, err := a.Store.GetStartConfig(ctx)
 	if err != nil {
 		log.Printf("Failed to load start config: %v", err)
 	}
 	if !cfg.IsEnabled() {
-		_, _ = a.Bot.SendMessage(ctx, SendMessageParams{
+		_, sendErr := a.Bot.SendMessage(ctx, SendMessageParams{
 			ChatID:         msg.Chat.ID,
-			Text:           "This page is currently unavailable.",
+			Text:           "<i>This page is currently unavailable.</i>",
 			ProtectContent: protectContent,
 		})
-		return
+		return sendErr == nil
 	}
 	body := renderStartText(cfg, a.Bot.Me, msg.From)
 	markup := startConfigKeyboard(cfg)
@@ -312,17 +302,20 @@ func (a *App) sendStartPage(ctx context.Context, msg *Message) {
 
 	if sendErr != nil {
 		log.Printf("Could not send configured Start page; using text fallback: %v", sendErr)
-		_, _ = a.Bot.SendMessage(ctx, SendMessageParams{
+		fallback, fallbackErr := a.Bot.SendMessage(ctx, SendMessageParams{
 			ChatID:             msg.Chat.ID,
 			Text:               body,
 			ReplyMarkup:        markup,
 			LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
 			ProtectContent:     protectContent,
 		})
+		_ = fallback
+		return fallbackErr == nil
 	}
+	return true
 }
 
-func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) {
+func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) bool {
 	protectContent := msg.From != nil && !a.isOwner(msg.From.ID)
 	cfg, err := a.Store.GetPostConfig(ctx)
 	if err != nil {
@@ -382,7 +375,7 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 			Text:           errText,
 			ProtectContent: protectContent,
 		})
-		return
+		return false
 	}
 
 	// Persist invite record in parallel with post delivery (0ms added latency, zero race condition).
@@ -517,7 +510,7 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 			Text:           errText,
 			ProtectContent: protectContent,
 		})
-		return
+		return false
 	}
 
 	a.scheduleExpiry(record)
@@ -526,6 +519,8 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 	if a.Store.ShouldRefreshChatMeta(chatDoc.ChatID, 30*time.Second) {
 		go a.syncSingleChatMeta(chatDoc)
 	}
+
+	return true
 }
 
 func (a *App) syncChatFromUpdate(chat *Chat) {
