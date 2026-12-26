@@ -40,13 +40,13 @@ func TestCommandSubpageHasFixedParentBack(t *testing.T) {
 }
 
 func TestDetailBackUsesExactParent(t *testing.T) {
-	keyboard := detailKeyboard("code123", "allsettings:chats")
+	keyboard := detailKeyboard("code123", "home")
 	if len(keyboard.InlineKeyboard) != 2 {
 		t.Fatalf("chat details should have Replace and Back rows, got %#v", keyboard.InlineKeyboard)
 	}
 	last := keyboard.InlineKeyboard[1][0]
-	if last.CallbackData != "allsettings:chats" {
-		t.Fatalf("Back callback = %q, want exact parent callback", last.CallbackData)
+	if last.CallbackData != "home" {
+		t.Fatalf("Back callback = %q, want immediate parent home", last.CallbackData)
 	}
 	if !strings.HasPrefix(last.Text, "❮❮ ") {
 		t.Fatalf("Back button prefix missing: %q", last.Text)
@@ -331,5 +331,16 @@ func TestSettingsBackCallbackUsesFixedOwnerParent(t *testing.T) {
 	}
 	if got := settingsBackCallback(&UIStateDoc{SettingsRoot: true}); got != "allsettings:home" {
 		t.Fatalf("owner settings Back callback = %q, want allsettings:home", got)
+	}
+}
+
+func TestAddedChatsParentHidesAddButton(t *testing.T) {
+	if shouldShowAddChatButton("allsettings:chats") {
+		t.Fatal("Added Chats list must not show a duplicate Add button")
+	}
+	for _, parent := range []string{"", "home", "allsettings:home"} {
+		if !shouldShowAddChatButton(parent) {
+			t.Errorf("Back target %q should retain the Add button", parent)
+		}
 	}
 }
