@@ -321,3 +321,15 @@ func TestDetailKeyboardDefaultsBlankParent(t *testing.T) {
 		}
 	}
 }
+
+func TestSettingsBackCallbackUsesFixedOwnerParent(t *testing.T) {
+	if got := settingsBackCallback(nil); got != "" {
+		t.Fatalf("nil settings state Back callback = %q, want empty", got)
+	}
+	if got := settingsBackCallback(&UIStateDoc{}); got != "" {
+		t.Fatalf("standalone settings Back callback = %q, want empty", got)
+	}
+	if got := settingsBackCallback(&UIStateDoc{SettingsRoot: true}); got != "allsettings:home" {
+		t.Fatalf("owner settings Back callback = %q, want allsettings:home", got)
+	}
+}
