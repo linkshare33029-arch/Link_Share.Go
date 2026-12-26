@@ -187,21 +187,21 @@ func (s StartConfig) Button(index int) (string, string) {
 }
 
 type IssuedLink struct {
-	ID              primitive.ObjectID `bson:"_id,omitempty"`
-	InviteLink      string             `bson:"invite_link"`
-	ChatID          int64              `bson:"chat_id"`
-	Code            string             `bson:"code"`
-	ChatTitle       string             `bson:"chat_title"`
-	UserID          int64              `bson:"user_id"`
-	BotID           int64              `bson:"bot_id"`
-	CreatedAt       time.Time          `bson:"created_at"`
-	ExpiresAt       time.Time          `bson:"expires_at"`
-	Revoked         bool               `bson:"revoked"`
-	RevokedAt       *time.Time         `bson:"revoked_at,omitempty"`
-	RevokeAttempts  int                `bson:"revoke_attempts,omitempty"`
-	NextRevokeAt    *time.Time         `bson:"next_revoke_at,omitempty"`
-	LastRevokeError string             `bson:"last_revoke_error,omitempty"`
-	NotifiedOwnerIDs []int64           `bson:"notified_owner_ids,omitempty"`
+	ID               primitive.ObjectID `bson:"_id,omitempty"`
+	InviteLink       string             `bson:"invite_link"`
+	ChatID           int64              `bson:"chat_id"`
+	Code             string             `bson:"code"`
+	ChatTitle        string             `bson:"chat_title"`
+	UserID           int64              `bson:"user_id"`
+	BotID            int64              `bson:"bot_id"`
+	CreatedAt        time.Time          `bson:"created_at"`
+	ExpiresAt        time.Time          `bson:"expires_at"`
+	Revoked          bool               `bson:"revoked"`
+	RevokedAt        *time.Time         `bson:"revoked_at,omitempty"`
+	RevokeAttempts   int                `bson:"revoke_attempts,omitempty"`
+	NextRevokeAt     *time.Time         `bson:"next_revoke_at,omitempty"`
+	LastRevokeError  string             `bson:"last_revoke_error,omitempty"`
+	NotifiedOwnerIDs []int64            `bson:"notified_owner_ids,omitempty"`
 }
 
 type UIStateDoc struct {
