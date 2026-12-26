@@ -52,7 +52,7 @@ func NewBot(token string) *Bot {
 		Proxy: http.ProxyFromEnvironment,
 		DialContext: (&net.Dialer{
 			Timeout:   10 * time.Second,
-			KeepAlive: 60 * time.Second,
+			KeepAlive: -1, // Disable periodic TCP keepalive probes while idle.
 		}).DialContext,
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          200,
