@@ -17,6 +17,7 @@ import (
 type TelegramAPIError struct {
 	ErrorCode   int    `json:"error_code"`
 	Description string `json:"description"`
+	RetryAfter  int    `json:"-"`
 }
 
 func (e *TelegramAPIError) Error() string {
@@ -74,11 +75,16 @@ func NewBot(token string) *Bot {
 	}
 }
 
+type ResponseParameters struct {
+	RetryAfter int `json:"retry_after"`
+}
+
 type apiResponse struct {
-	OK          bool            `json:"ok"`
-	Result      json.RawMessage `json:"result"`
-	ErrorCode   int             `json:"error_code"`
-	Description string          `json:"description"`
+	OK          bool               `json:"ok"`
+	Result      json.RawMessage    `json:"result"`
+	ErrorCode   int                `json:"error_code"`
+	Description string             `json:"description"`
+	Parameters  *ResponseParameters `json:"parameters,omitempty"`
 }
 
 func (b *Bot) call(ctx context.Context, method string, payload any, out any) error {
@@ -86,47 +92,74 @@ func (b *Bot) call(ctx context.Context, method string, payload any, out any) err
 }
 
 func (b *Bot) callWithClient(ctx context.Context, client *http.Client, method string, payload any, out any) error {
-	var body io.Reader
+	var raw []byte
+	var err error
 	if payload != nil {
-		raw, err := json.Marshal(payload)
+		raw, err = json.Marshal(payload)
 		if err != nil {
 			return err
 		}
-		body = bytes.NewReader(raw)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.BaseURL+method, body)
-	if err != nil {
-		return err
-	}
-	if payload != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
 
-	respBytes, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return err
-	}
-	var parsed apiResponse
-	if err := json.Unmarshal(respBytes, &parsed); err != nil {
-		return fmt.Errorf("telegram %s decode error (status %d): %w", method, resp.StatusCode, err)
-	}
-	if !parsed.OK {
-		return &TelegramAPIError{
-			ErrorCode:   parsed.ErrorCode,
-			Description: parsed.Description,
+	for {
+		var body io.Reader
+		if payload != nil {
+			body = bytes.NewReader(raw)
 		}
-	}
-	if out != nil && len(parsed.Result) > 0 {
-		if err := json.Unmarshal(parsed.Result, out); err != nil {
-			return fmt.Errorf("telegram %s result decode error: %w", method, err)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.BaseURL+method, body)
+		if err != nil {
+			return err
 		}
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+
+		resp, err := client.Do(req)
+		if err != nil {
+			return err
+		}
+		respBytes, readErr := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if readErr != nil {
+			return readErr
+		}
+
+		var parsed apiResponse
+		if err := json.Unmarshal(respBytes, &parsed); err != nil {
+			return fmt.Errorf("telegram %s decode error (status %d): %w", method, resp.StatusCode, err)
+		}
+		if !parsed.OK {
+			apiErr := &TelegramAPIError{
+				ErrorCode:   parsed.ErrorCode,
+				Description: parsed.Description,
+			}
+			if parsed.Parameters != nil {
+				apiErr.RetryAfter = parsed.Parameters.RetryAfter
+			}
+			// Telegram explicitly supplies retry_after for flood control. Retry only
+			// this confirmed-not-processed response; never blindly repeat an
+			// operation after an ambiguous network error.
+			if apiErr.ErrorCode == 429 && apiErr.RetryAfter > 0 {
+				timer := time.NewTimer(time.Duration(apiErr.RetryAfter) * time.Second)
+				select {
+				case <-ctx.Done():
+					if !timer.Stop() {
+						<-timer.C
+					}
+					return ctx.Err()
+				case <-timer.C:
+					continue
+				}
+			}
+			return apiErr
+		}
+		if out != nil && len(parsed.Result) > 0 {
+			if err := json.Unmarshal(parsed.Result, out); err != nil {
+				return fmt.Errorf("telegram %s result decode error: %w", method, err)
+			}
+		}
+		return nil
 	}
-	return nil
 }
 
 // --- Core Telegram Types ---
@@ -185,6 +218,12 @@ type ChatShared struct {
 	Username  string `json:"username,omitempty"`
 }
 
+type MessageOrigin struct {
+	Type      string `json:"type"`
+	Chat      *Chat  `json:"chat,omitempty"`
+	MessageID int64  `json:"message_id,omitempty"`
+}
+
 type Message struct {
 	MessageID       int64                 `json:"message_id"`
 	From            *User                 `json:"from,omitempty"`
@@ -200,6 +239,8 @@ type Message struct {
 	ReplyMarkup     *InlineKeyboardMarkup `json:"reply_markup,omitempty"`
 	NewChatTitle    string                `json:"new_chat_title,omitempty"`
 	ChatShared      *ChatShared           `json:"chat_shared,omitempty"`
+	ForwardFromChat *Chat                 `json:"forward_from_chat,omitempty"`
+	ForwardOrigin   *MessageOrigin        `json:"forward_origin,omitempty"`
 }
 
 type MessageIDResp struct {
@@ -251,10 +292,13 @@ type InlineKeyboardMarkup struct {
 }
 
 type KeyboardButtonRequestChat struct {
-	RequestID       int64 `json:"request_id"`
-	ChatIsChannel   bool  `json:"chat_is_channel"`
-	RequestTitle    bool  `json:"request_title,omitempty"`
-	RequestUsername bool  `json:"request_username,omitempty"`
+	RequestID              int64                    `json:"request_id"`
+	ChatIsChannel          bool                     `json:"chat_is_channel"`
+	UserAdministratorRights *ChatAdministratorRights `json:"user_administrator_rights,omitempty"`
+	BotAdministratorRights  *ChatAdministratorRights `json:"bot_administrator_rights,omitempty"`
+	BotIsMember             *bool                    `json:"bot_is_member,omitempty"`
+	RequestTitle           bool                     `json:"request_title,omitempty"`
+	RequestUsername        bool                     `json:"request_username,omitempty"`
 }
 
 type KeyboardButton struct {
