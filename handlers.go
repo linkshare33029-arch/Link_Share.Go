@@ -698,7 +698,7 @@ func (a *App) revokeRecord(ctx context.Context, rec *IssuedLink) bool {
 	}
 	now := time.Now().UTC()
 	if _, updateErr := a.Store.Issued.UpdateOne(ctx, bson.M{"_id": rec.ID}, bson.M{
-		"$set": bson.M{"revoked": true, "revoked_at": now},
+		"$set":   bson.M{"revoked": true, "revoked_at": now},
 		"$unset": bson.M{"next_revoke_at": "", "last_revoke_error": ""},
 	}); updateErr != nil {
 		rec.LastRevokeError = fmt.Sprintf("Telegram revoke succeeded but the database could not record it: %v", updateErr)
