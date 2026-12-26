@@ -290,3 +290,17 @@ func TestIssuedLinkRetryCheckpointBSONRoundTrip(t *testing.T) {
 		t.Errorf("LastRevokeError = %q, want %q", restored.LastRevokeError, original.LastRevokeError)
 	}
 }
+
+func TestInviteExpiryUsesTelegramTimestampWhenAvailable(t *testing.T) {
+	requested := time.Date(2026, 12, 27, 1, 2, 3, 0, time.FixedZone("offset", 5*60*60+30*60))
+	actual := time.Date(2026, 12, 27, 1, 5, 0, 0, time.UTC)
+	if got := inviteExpiryFromTelegram(requested, &ChatInviteLink{ExpireDate: actual.Unix()}); !got.Equal(actual) {
+		t.Fatalf("inviteExpiryFromTelegram() = %v, want Telegram expiry %v", got, actual)
+	}
+	if got := inviteExpiryFromTelegram(requested, nil); !got.Equal(requested.UTC()) {
+		t.Fatalf("nil response expiry = %v, want requested UTC expiry %v", got, requested.UTC())
+	}
+	if got := inviteExpiryFromTelegram(requested, &ChatInviteLink{}); !got.Equal(requested.UTC()) {
+		t.Fatalf("missing response expiry = %v, want requested UTC expiry %v", got, requested.UTC())
+	}
+}
