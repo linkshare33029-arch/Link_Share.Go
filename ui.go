@@ -245,7 +245,7 @@ func startButtonsKeyboard(cfg StartConfig) *InlineKeyboardMarkup {
 				status = "ON ✅"
 			}
 			row = append(row, InlineKeyboardButton{
-				Text:         fmt.Sprintf("%d %s", idx, status),
+				Text:         smallCapsLabel(fmt.Sprintf("%d %s", idx, status)),
 				CallbackData: fmt.Sprintf("startcfg:button%d", idx),
 			})
 		}
