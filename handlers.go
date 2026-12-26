@@ -248,6 +248,7 @@ func (a *App) sendStartPage(ctx context.Context, msg *Message) bool {
 		})
 		return sendErr == nil
 	}
+
 	body := renderStartText(cfg, a.Bot.Me, msg.From)
 	markup := startConfigKeyboard(cfg)
 	mediaID := ""
@@ -259,59 +260,52 @@ func (a *App) sendStartPage(ctx context.Context, msg *Message) bool {
 		mediaType = *cfg.MediaType
 	}
 
+	var panelMessage *Message
 	var sendErr error
-	if mediaID != "" && mediaType == "photo" {
-		if telegramHTMLLength(body) <= 1024 {
-			_, sendErr = a.Bot.SendPhoto(ctx, SendMediaParams{
-				ChatID:         msg.Chat.ID,
-				Photo:          mediaID,
-				Caption:        body,
-				ReplyMarkup:    markup,
-				ProtectContent: protectContent,
-			})
-		} else {
-			_, sendErr = a.Bot.SendPhoto(ctx, SendMediaParams{
-				ChatID:         msg.Chat.ID,
-				Photo:          mediaID,
-				ReplyMarkup:    markup,
-				ProtectContent: protectContent,
-			})
-			if sendErr == nil {
-				_, sendErr = a.Bot.SendMessage(ctx, SendMessageParams{
-					ChatID:             msg.Chat.ID,
-					Text:               body,
-					LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
-					ProtectContent:     protectContent,
-				})
-			}
-		}
-	} else if mediaID != "" && mediaType == "animation" {
-		if telegramHTMLLength(body) <= 1024 {
-			_, sendErr = a.Bot.SendAnimation(ctx, SendMediaParams{
-				ChatID:         msg.Chat.ID,
-				Animation:      mediaID,
-				Caption:        body,
-				ReplyMarkup:    markup,
-				ProtectContent: protectContent,
-			})
-		} else {
-			_, sendErr = a.Bot.SendAnimation(ctx, SendMediaParams{
-				ChatID:         msg.Chat.ID,
-				Animation:      mediaID,
-				ReplyMarkup:    markup,
-				ProtectContent: protectContent,
-			})
-			if sendErr == nil {
-				_, sendErr = a.Bot.SendMessage(ctx, SendMessageParams{
-					ChatID:             msg.Chat.ID,
-					Text:               body,
-					LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
-					ProtectContent:     protectContent,
-				})
-			}
-		}
+	if mediaID != "" && mediaType == "photo" && telegramHTMLLength(body) <= 1024 {
+		panelMessage, sendErr = a.Bot.SendPhoto(ctx, SendMediaParams{
+			ChatID:         msg.Chat.ID,
+			Photo:          mediaID,
+			Caption:        body,
+			ReplyMarkup:    markup,
+			ProtectContent: protectContent,
+		})
+	} else if mediaID != "" && mediaType == "animation" && telegramHTMLLength(body) <= 1024 {
+		panelMessage, sendErr = a.Bot.SendAnimation(ctx, SendMediaParams{
+			ChatID:         msg.Chat.ID,
+			Animation:      mediaID,
+			Caption:        body,
+			ReplyMarkup:    markup,
+			ProtectContent: protectContent,
+		})
 	} else {
-		_, sendErr = a.Bot.SendMessage(ctx, SendMessageParams{
+		if mediaID != "" && mediaType == "photo" {
+			_, sendErr = a.Bot.SendPhoto(ctx, SendMediaParams{
+				ChatID:         msg.Chat.ID,
+				Photo:          mediaID,
+				ProtectContent: protectContent,
+			})
+		} else if mediaID != "" && mediaType == "animation" {
+			_, sendErr = a.Bot.SendAnimation(ctx, SendMediaParams{
+				ChatID:         msg.Chat.ID,
+				Animation:      mediaID,
+				ProtectContent: protectContent,
+			})
+		}
+		if sendErr == nil {
+			panelMessage, sendErr = a.Bot.SendMessage(ctx, SendMessageParams{
+				ChatID:             msg.Chat.ID,
+				Text:               body,
+				ReplyMarkup:        markup,
+				LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
+				ProtectContent:     protectContent,
+			})
+		}
+	}
+
+	if sendErr != nil {
+		log.Printf("Could not send configured Start page; using text fallback: %v", sendErr)
+		panelMessage, sendErr = a.Bot.SendMessage(ctx, SendMessageParams{
 			ChatID:             msg.Chat.ID,
 			Text:               body,
 			ReplyMarkup:        markup,
@@ -319,18 +313,14 @@ func (a *App) sendStartPage(ctx context.Context, msg *Message) bool {
 			ProtectContent:     protectContent,
 		})
 	}
-
-	if sendErr != nil {
-		log.Printf("Could not send configured Start page; using text fallback: %v", sendErr)
-		fallback, fallbackErr := a.Bot.SendMessage(ctx, SendMessageParams{
-			ChatID:             msg.Chat.ID,
-			Text:               body,
-			ReplyMarkup:        markup,
-			LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
-			ProtectContent:     protectContent,
+	if sendErr != nil || panelMessage == nil {
+		return false
+	}
+	if msg.From != nil && a.isOwner(msg.From.ID) {
+		a.Store.UpsertUIState(ctx, fmt.Sprintf("start:%d", msg.From.ID), bson.M{
+			"message_id":    panelMessage.MessageID,
+			"panel_chat_id": msg.Chat.ID,
 		})
-		_ = fallback
-		return fallbackErr == nil
 	}
 	return true
 }
@@ -342,7 +332,9 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 		cfg = defaultPostConfig()
 	}
 
-	expiresAt := time.Now().UTC().Add(inviteLinkTTL)
+	// Telegram stores invite expiry at whole-second precision. Persist and schedule
+	// the exact same timestamp so revocation never starts late.
+	expiresAt := time.Unix(time.Now().UTC().Add(inviteLinkTTL).Unix(), 0).UTC()
 	inviteName := fmt.Sprintf("LS-%d", msg.From.ID)
 	if len(inviteName) > 32 {
 		inviteName = inviteName[:32]
@@ -361,11 +353,10 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 		return p
 	}
 
-	// Hot path: create invite directly using cached privacy status (0ms DB, no live getChat!).
+	// Hot path uses cached privacy. Refresh only if Telegram explicitly rejects it.
 	invite, err := a.Bot.CreateChatInviteLink(ctx, makeParams(chatDoc.IsPrivate))
 	if err != nil && isBadRequest(err) {
-		// Rare fallback: chat privacy might have changed on Telegram; refresh once and retry.
-		if liveChat, gErr := a.Bot.GetChat(ctx, chatDoc.ChatID); gErr == nil {
+		if liveChat, getErr := a.Bot.GetChat(ctx, chatDoc.ChatID); getErr == nil {
 			livePrivate := liveChat.Username == ""
 			var unamePtr *string
 			if liveChat.Username != "" {
@@ -398,7 +389,6 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 		return sendErr == nil
 	}
 
-	// Persist invite record in parallel with post delivery (0ms added latency, zero race condition).
 	chatTitle := chatDoc.Title
 	if chatTitle == "" {
 		chatTitle = strconv.FormatInt(chatDoc.ChatID, 10)
@@ -412,15 +402,15 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 		UserID:     msg.From.ID,
 		BotID:      a.Bot.Me.ID,
 		CreatedAt:  time.Now().UTC(),
-		ExpiresAt:  expiresAt,
+		ExpiresAt: expiresAt,
 		Revoked:    false,
 	}
 	insertResult := make(chan error, 1)
 	go func(rec IssuedLink) {
 		dbCtx, dbCancel := context.WithTimeout(a.RootCtx, 10*time.Second)
 		defer dbCancel()
-		_, err := a.Store.Issued.InsertOne(dbCtx, rec)
-		insertResult <- err
+		_, insertErr := a.Store.Issued.InsertOne(dbCtx, rec)
+		insertResult <- insertErr
 	}(record)
 
 	buttonText := cfg.Button
@@ -443,6 +433,11 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 	if len(entities) > 0 {
 		parseMode = ""
 	}
+	captionLength := telegramTextLength(caption)
+	if parseMode == "HTML" {
+		captionLength = telegramHTMLLength(caption)
+	}
+
 	mediaID := ""
 	mediaType := ""
 	if cfg.MediaFileID != nil {
@@ -451,68 +446,85 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 	if cfg.MediaType != nil {
 		mediaType = *cfg.MediaType
 	}
-
+	replyToStart := &ReplyParameters{MessageID: msg.MessageID}
+	var delivered []*Message
+	var postMessage *Message
 	var sendErr error
-	if mediaID != "" && (mediaType == "photo" || mediaType == "animation") && telegramTextLength(caption) > 1024 {
+
+	if mediaID != "" && (mediaType == "photo" || mediaType == "animation") && captionLength > 1024 {
+		var mediaMessage *Message
 		if mediaType == "photo" {
-			_, sendErr = a.Bot.SendPhoto(ctx, SendMediaParams{
-				ChatID:         msg.Chat.ID,
-				Photo:          mediaID,
-				ProtectContent: protectContent,
+			mediaMessage, sendErr = a.Bot.SendPhoto(ctx, SendMediaParams{
+				ChatID:          msg.Chat.ID,
+				Photo:           mediaID,
+				ReplyParameters: replyToStart,
+				ProtectContent:  protectContent,
 			})
 		} else {
-			_, sendErr = a.Bot.SendAnimation(ctx, SendMediaParams{
-				ChatID:         msg.Chat.ID,
-				Animation:      mediaID,
-				ProtectContent: protectContent,
+			mediaMessage, sendErr = a.Bot.SendAnimation(ctx, SendMediaParams{
+				ChatID:          msg.Chat.ID,
+				Animation:       mediaID,
+				ReplyParameters: replyToStart,
+				ProtectContent:  protectContent,
 			})
 		}
-		if sendErr == nil {
-			_, sendErr = a.Bot.SendMessage(ctx, SendMessageParams{
+		if sendErr == nil && mediaMessage != nil {
+			delivered = append(delivered, mediaMessage)
+			postMessage, sendErr = a.Bot.SendMessage(ctx, SendMessageParams{
 				ChatID:             msg.Chat.ID,
 				Text:               caption,
 				ParseMode:          parseMode,
 				Entities:           entities,
 				ReplyMarkup:        markup,
+				ReplyParameters:    replyToStart,
 				LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
 				ProtectContent:     protectContent,
 			})
 		}
 	} else if mediaID != "" && mediaType == "photo" {
-		_, sendErr = a.Bot.SendPhoto(ctx, SendMediaParams{
+		postMessage, sendErr = a.Bot.SendPhoto(ctx, SendMediaParams{
 			ChatID:          msg.Chat.ID,
 			Photo:           mediaID,
 			Caption:         caption,
 			ParseMode:       parseMode,
 			CaptionEntities: entities,
 			ReplyMarkup:     markup,
+			ReplyParameters: replyToStart,
 			ProtectContent:  protectContent,
 		})
 	} else if mediaID != "" && mediaType == "animation" {
-		_, sendErr = a.Bot.SendAnimation(ctx, SendMediaParams{
+		postMessage, sendErr = a.Bot.SendAnimation(ctx, SendMediaParams{
 			ChatID:          msg.Chat.ID,
 			Animation:       mediaID,
 			Caption:         caption,
 			ParseMode:       parseMode,
 			CaptionEntities: entities,
 			ReplyMarkup:     markup,
+			ReplyParameters: replyToStart,
 			ProtectContent:  protectContent,
 		})
 	} else {
-		_, sendErr = a.Bot.SendMessage(ctx, SendMessageParams{
+		postMessage, sendErr = a.Bot.SendMessage(ctx, SendMessageParams{
 			ChatID:             msg.Chat.ID,
 			Text:               caption,
 			ParseMode:          parseMode,
 			Entities:           entities,
 			ReplyMarkup:        markup,
+			ReplyParameters:    replyToStart,
 			LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
 			ProtectContent:     protectContent,
 		})
+	}
+	if postMessage != nil {
+		delivered = append(delivered, postMessage)
 	}
 
 	if sendErr != nil {
 		log.Printf("Link-post delivery failed for chat %d: %v", chatDoc.ChatID, sendErr)
 		_ = a.Bot.RevokeChatInviteLink(ctx, chatDoc.ChatID, invite.InviteLink)
+		for _, deliveredMessage := range delivered {
+			_ = a.Bot.DeleteMessage(ctx, msg.Chat.ID, deliveredMessage.MessageID)
+		}
 		go func(id primitive.ObjectID) {
 			<-insertResult
 			delCtx, delCancel := context.WithTimeout(a.RootCtx, 10*time.Second)
@@ -523,31 +535,40 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 		if isBadRequest(sendErr) || isForbidden(sendErr) {
 			errText = "<i>I couldn't create or send the invite. Please check that I'm an administrator with permission to invite users in that chat.</i>"
 		}
-		_, sendErr := a.Bot.SendMessage(ctx, SendMessageParams{
+		_, promptErr := a.Bot.SendMessage(ctx, SendMessageParams{
 			ChatID:         msg.Chat.ID,
 			Text:           errText,
 			ProtectContent: protectContent,
 		})
-		return sendErr == nil
+		return promptErr == nil
 	}
 
 	if insertErr := <-insertResult; insertErr != nil {
 		log.Printf("Failed to persist issued invite record for chat %d: %v", chatDoc.ChatID, insertErr)
 		_ = a.Bot.RevokeChatInviteLink(ctx, chatDoc.ChatID, invite.InviteLink)
-		_, sendErr := a.Bot.SendMessage(ctx, SendMessageParams{
+		for _, deliveredMessage := range delivered {
+			_ = a.Bot.DeleteMessage(ctx, msg.Chat.ID, deliveredMessage.MessageID)
+		}
+		_, promptErr := a.Bot.SendMessage(ctx, SendMessageParams{
 			ChatID:         msg.Chat.ID,
 			Text:           "<i>Something went wrong while saving your invite. The link has been revoked. Please try again.</i>",
 			ProtectContent: protectContent,
 		})
-		return sendErr == nil
+		return promptErr == nil
 	}
 	a.scheduleExpiry(record)
 
-	// On-demand lightweight privacy check ONLY when a user actually taps this deeplink (30s cooldown, zero idle traffic).
+	if msg.From != nil && a.isOwner(msg.From.ID) && postMessage != nil {
+		a.Store.UpsertUIState(ctx, fmt.Sprintf("start:%d", msg.From.ID), bson.M{
+			"message_id":    postMessage.MessageID,
+			"panel_chat_id": msg.Chat.ID,
+		})
+	}
+
+	// Refresh chat privacy only after a user requests a link, never on an idle timer.
 	if a.Store.ShouldRefreshChatMeta(chatDoc.ChatID, 30*time.Second) {
 		go a.syncSingleChatMeta(chatDoc)
 	}
-
 	return true
 }
 
