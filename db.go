@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"strconv"
 	"strings"
@@ -304,7 +305,9 @@ func NewStore(ctx context.Context, uri, dbName string) (*Store, error) {
 
 func (s *Store) init(ctx context.Context) error {
 	// Keep users collection to exactly one document {"_id": "all"} matching Python schema.
-	_, _ = s.Users.DeleteMany(ctx, bson.M{"_id": bson.M{"$ne": "all"}})
+	if _, err := s.Users.DeleteMany(ctx, bson.M{"_id": bson.M{"$ne": "all"}}); err != nil {
+		return fmt.Errorf("clean users collection: %w", err)
+	}
 	_, err := s.Users.UpdateOne(
 		ctx,
 		bson.M{"_id": "all"},
@@ -316,7 +319,7 @@ func (s *Store) init(ctx context.Context) error {
 	}
 
 	// Ensure indexes identical to Python bot.
-	_, _ = s.Chats.Indexes().CreateMany(ctx, []mongo.IndexModel{
+	if _, err := s.Chats.Indexes().CreateMany(ctx, []mongo.IndexModel{
 		{
 			Keys:    bson.D{{Key: "code", Value: 1}},
 			Options: options.Index().SetUnique(true).SetSparse(true).SetName("uniq_chat_deepcode"),
@@ -325,8 +328,10 @@ func (s *Store) init(ctx context.Context) error {
 			Keys:    bson.D{{Key: "chat_id", Value: 1}},
 			Options: options.Index().SetUnique(true).SetName("uniq_chat_id"),
 		},
-	})
-	_, _ = s.Issued.Indexes().CreateMany(ctx, []mongo.IndexModel{
+	}); err != nil {
+		return fmt.Errorf("create chat indexes: %w", err)
+	}
+	if _, err := s.Issued.Indexes().CreateMany(ctx, []mongo.IndexModel{
 		{
 			Keys:    bson.D{{Key: "expires_at", Value: 1}, {Key: "revoked", Value: 1}},
 			Options: options.Index().SetName("invite_expiry"),
@@ -335,9 +340,11 @@ func (s *Store) init(ctx context.Context) error {
 			Keys:    bson.D{{Key: "chat_id", Value: 1}, {Key: "user_id", Value: 1}, {Key: "created_at", Value: -1}},
 			Options: options.Index().SetName("invite_user_lookup"),
 		},
-	})
+	}); err != nil {
+		return fmt.Errorf("create issued-link indexes: %w", err)
+	}
 
-	_, _ = s.BroadcastTasks.Indexes().CreateMany(ctx, []mongo.IndexModel{
+	if _, err := s.BroadcastTasks.Indexes().CreateMany(ctx, []mongo.IndexModel{
 		{
 			Keys:    bson.D{{Key: "status", Value: 1}, {Key: "updated_at", Value: 1}},
 			Options: options.Index().SetName("broadcast_recovery"),
@@ -346,7 +353,9 @@ func (s *Store) init(ctx context.Context) error {
 			Keys:    bson.D{{Key: "owner_id", Value: 1}},
 			Options: options.Index().SetName("broadcast_owner"),
 		},
-	})
+	}); err != nil {
+		return fmt.Errorf("create broadcast-task indexes: %w", err)
+	}
 
 	// Warm up RAM caches for 0ms hot-path lookups.
 	if err := s.ReloadChatsCache(ctx); err != nil {
