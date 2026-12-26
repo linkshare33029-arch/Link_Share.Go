@@ -261,6 +261,7 @@ func (a *App) sendStartPage(ctx context.Context, msg *Message) bool {
 	}
 
 	var panelMessage *Message
+	var companionMediaMessage *Message
 	var sendErr error
 	if mediaID != "" && mediaType == "photo" && telegramHTMLLength(body) <= 1024 {
 		panelMessage, sendErr = a.Bot.SendPhoto(ctx, SendMediaParams{
@@ -280,13 +281,13 @@ func (a *App) sendStartPage(ctx context.Context, msg *Message) bool {
 		})
 	} else {
 		if mediaID != "" && mediaType == "photo" {
-			_, sendErr = a.Bot.SendPhoto(ctx, SendMediaParams{
+			companionMediaMessage, sendErr = a.Bot.SendPhoto(ctx, SendMediaParams{
 				ChatID:         msg.Chat.ID,
 				Photo:          mediaID,
 				ProtectContent: protectContent,
 			})
 		} else if mediaID != "" && mediaType == "animation" {
-			_, sendErr = a.Bot.SendAnimation(ctx, SendMediaParams{
+			companionMediaMessage, sendErr = a.Bot.SendAnimation(ctx, SendMediaParams{
 				ChatID:         msg.Chat.ID,
 				Animation:      mediaID,
 				ProtectContent: protectContent,
@@ -317,9 +318,14 @@ func (a *App) sendStartPage(ctx context.Context, msg *Message) bool {
 		return false
 	}
 	if msg.From != nil && a.isOwner(msg.From.ID) {
+		var extraMessageIDs []int64
+		if companionMediaMessage != nil && companionMediaMessage.MessageID != 0 {
+			extraMessageIDs = append(extraMessageIDs, companionMediaMessage.MessageID)
+		}
 		a.Store.UpsertUIState(ctx, fmt.Sprintf("start:%d", msg.From.ID), bson.M{
-			"message_id":    panelMessage.MessageID,
-			"panel_chat_id": msg.Chat.ID,
+			"message_id":               panelMessage.MessageID,
+			"panel_chat_id":            msg.Chat.ID,
+			"extra_prompt_message_ids": extraMessageIDs,
 		})
 	}
 	return true
@@ -559,9 +565,16 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 	a.scheduleExpiry(record)
 
 	if msg.From != nil && a.isOwner(msg.From.ID) && postMessage != nil {
+		var extraMessageIDs []int64
+		for _, deliveredMessage := range delivered {
+			if deliveredMessage != nil && deliveredMessage.MessageID != 0 && deliveredMessage.MessageID != postMessage.MessageID {
+				extraMessageIDs = append(extraMessageIDs, deliveredMessage.MessageID)
+			}
+		}
 		a.Store.UpsertUIState(ctx, fmt.Sprintf("start:%d", msg.From.ID), bson.M{
-			"message_id":    postMessage.MessageID,
-			"panel_chat_id": msg.Chat.ID,
+			"message_id":               postMessage.MessageID,
+			"panel_chat_id":            msg.Chat.ID,
+			"extra_prompt_message_ids": extraMessageIDs,
 		})
 	}
 
@@ -926,6 +939,9 @@ func (a *App) snapshotOwnerUI(ctx context.Context, chatID, ownerID int64) *owner
 			}
 		case 5:
 			addPanel(ownerMessageRef{ChatID: state.PanelChatID, MessageID: state.MessageID})
+			for _, messageID := range state.ExtraPromptMessageIDs {
+				addPrompt(ownerMessageRef{ChatID: state.PanelChatID, MessageID: messageID})
+			}
 		}
 	}
 	return cleanup
