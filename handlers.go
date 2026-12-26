@@ -1880,32 +1880,45 @@ func (a *App) processChatSelection(ctx context.Context, msg *Message, chatID int
 	_ = a.Bot.DeleteMessage(ctx, msg.Chat.ID, msg.MessageID)
 
 	var chat *Chat
-	var member *ChatMember
-	var chatErr, memberErr error
+	var botMember, ownerMember *ChatMember
+	var chatErr, botMemberErr, ownerMemberErr error
 	if lookupUsername != "" {
 		chat, chatErr = a.Bot.GetChat(ctx, lookupUsername)
 		if chatErr == nil {
 			chatID = chat.ID
-			member, memberErr = a.Bot.GetChatMember(ctx, chatID, a.Bot.Me.ID)
 		}
-	} else {
+	}
+	if chatErr == nil {
 		var wg sync.WaitGroup
-		wg.Add(2)
+		count := 2
+		if lookupUsername == "" {
+			count++
+		}
+		wg.Add(count)
+		if lookupUsername == "" {
+			go func() {
+				defer wg.Done()
+				chat, chatErr = a.Bot.GetChat(ctx, chatID)
+			}()
+		}
 		go func() {
 			defer wg.Done()
-			chat, chatErr = a.Bot.GetChat(ctx, chatID)
+			botMember, botMemberErr = a.Bot.GetChatMember(ctx, chatID, a.Bot.Me.ID)
 		}()
 		go func() {
 			defer wg.Done()
-			member, memberErr = a.Bot.GetChatMember(ctx, chatID, a.Bot.Me.ID)
+			ownerMember, ownerMemberErr = a.Bot.GetChatMember(ctx, chatID, msg.From.ID)
 		}()
 		wg.Wait()
 	}
 
-	if chatErr != nil || memberErr != nil {
+	if chatErr != nil || botMemberErr != nil || ownerMemberErr != nil {
 		err := chatErr
 		if err == nil {
-			err = memberErr
+			err = botMemberErr
+		}
+		if err == nil {
+			err = ownerMemberErr
 		}
 		a.Store.DeleteUIState(ctx, key)
 		a.restorePickerPanel(ctx, state, fmt.Sprintf("Could not add the chat: %s", html.EscapeString(truncateRunes(err.Error(), 300))), "")
@@ -1916,12 +1929,18 @@ func (a *App) processChatSelection(ctx context.Context, msg *Message, chatID int
 		a.restorePickerPanel(ctx, state, "Only channels, groups, and supergroups can be selected.", "")
 		return
 	}
-	if member.Status != "administrator" && member.Status != "creator" {
+	if ownerMember.Status != "creator" &&
+		(ownerMember.Status != "administrator" || !ownerMember.CanManageChat) {
+		a.Store.DeleteUIState(ctx, key)
+		a.restorePickerPanel(ctx, state, "You must be an administrator with Manage Chat permission in the selected destination.", "")
+		return
+	}
+	if botMember.Status != "administrator" && botMember.Status != "creator" {
 		a.Store.DeleteUIState(ctx, key)
 		a.restorePickerPanel(ctx, state, "Please make the bot an administrator in the selected chat and grant it permission to invite users.", "")
 		return
 	}
-	if !member.CanInviteUsers && member.Status != "creator" {
+	if !botMember.CanInviteUsers && botMember.Status != "creator" {
 		a.Store.DeleteUIState(ctx, key)
 		a.restorePickerPanel(ctx, state, "Please grant the bot permission to invite users, then select the chat again.", "")
 		return
