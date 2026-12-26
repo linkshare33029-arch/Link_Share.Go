@@ -19,6 +19,10 @@ func (a *App) loadBroadcastRecipients(ctx context.Context) ([]int64, error) {
 		return nil, fmt.Errorf("could not load broadcast recipients: %w", err)
 	}
 	rawIDs, _ := userDoc["id"].(string)
+	return parseBroadcastRecipientIDs(rawIDs), nil
+}
+
+func parseBroadcastRecipientIDs(rawIDs string) []int64 {
 	recipients := make([]int64, 0)
 	seen := make(map[int64]bool)
 	for _, raw := range strings.Split(rawIDs, ",") {
@@ -36,7 +40,7 @@ func (a *App) loadBroadcastRecipients(ctx context.Context) ([]int64, error) {
 			recipients = append(recipients, userID)
 		}
 	}
-	return recipients, nil
+	return recipients
 }
 
 func (a *App) updateBroadcastTask(task *BroadcastTaskDoc) error {
