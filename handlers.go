@@ -75,18 +75,37 @@ func inviteExpiryFromTelegram(requested time.Time, invite *ChatInviteLink) time.
 }
 
 func randomDeepCode(length int) (string, error) {
-	if length <= 0 {
-		return "", fmt.Errorf("deeplink code length must be positive")
+	if length < 3 {
+		return "", fmt.Errorf("deeplink code length must be at least 3")
 	}
-	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
-	out := make([]byte, length)
-	max := big.NewInt(int64(len(alphabet)))
-	for i := 0; i < length; i++ {
-		n, err := rand.Int(rand.Reader, max)
+	const (
+		lowercase = "abcdefghijklmnopqrstuvwxyz"
+		uppercase = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+		digits    = "0123456789"
+		alphabet  = uppercase + lowercase + digits
+	)
+	out := make([]byte, 0, length)
+	for _, chars := range []string{lowercase, uppercase, digits} {
+		n, err := rand.Int(rand.Reader, big.NewInt(int64(len(chars))))
 		if err != nil {
 			return "", fmt.Errorf("generate secure deeplink code: %w", err)
 		}
-		out[i] = alphabet[n.Int64()]
+		out = append(out, chars[n.Int64()])
+	}
+	for len(out) < length {
+		n, err := rand.Int(rand.Reader, big.NewInt(int64(len(alphabet))))
+		if err != nil {
+			return "", fmt.Errorf("generate secure deeplink code: %w", err)
+		}
+		out = append(out, alphabet[n.Int64()])
+	}
+	for i := len(out) - 1; i > 0; i-- {
+		n, err := rand.Int(rand.Reader, big.NewInt(int64(i+1)))
+		if err != nil {
+			return "", fmt.Errorf("shuffle secure deeplink code: %w", err)
+		}
+		j := int(n.Int64())
+		out[i], out[j] = out[j], out[i]
 	}
 	return string(out), nil
 }
