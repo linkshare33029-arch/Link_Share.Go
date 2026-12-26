@@ -403,7 +403,7 @@ func TestExpireOneLinkDeliversFailureReportToEveryOwnerBeforeDeleting(t *testing
 		)
 		var mu sync.Mutex
 		notified := make(map[int64]bool)
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var payload struct {
 				ChatID int64 `json:"chat_id"`
 			}
