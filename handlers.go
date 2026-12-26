@@ -2388,9 +2388,6 @@ func (a *App) handleOwnerInput(ctx context.Context, msg *Message) {
 	if bState := a.Store.FindUIState(ctx, bKey); bState != nil {
 		msgCopy := *msg
 		a.cancelBroadcast(ctx, msg.From.ID, bState.ChatID)
-		if bState.PromptMessageID != 0 {
-			_ = a.Bot.DeleteMessage(ctx, bState.ChatID, bState.PromptMessageID)
-		}
 		if err := a.startBroadcastTask(ctx, &msgCopy, bState.ChatID, msg.From.ID, bState.Pin); err != nil {
 			if sent, sendErr := a.Bot.SendMessage(ctx, SendMessageParams{
 				ChatID: bState.ChatID,
@@ -2399,6 +2396,10 @@ func (a *App) handleOwnerInput(ctx context.Context, msg *Message) {
 				a.trackOwnerPrompt(ctx, msg.From.ID, bState.ChatID, sent.MessageID)
 			}
 			return
+		}
+		a.Store.DeleteUIState(ctx, bKey)
+		if bState.PromptMessageID != 0 {
+			_ = a.Bot.DeleteMessage(ctx, bState.ChatID, bState.PromptMessageID)
 		}
 		if sent, sendErr := a.Bot.SendMessage(ctx, SendMessageParams{
 			ChatID: bState.ChatID,
