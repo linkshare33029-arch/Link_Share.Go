@@ -253,6 +253,9 @@ func TestNewBotUsesBoundedHTTPTransport(t *testing.T) {
 	if !ok {
 		t.Fatalf("client transport type = %T, want *http.Transport", bot.Client.Transport)
 	}
+	if !transport.ForceAttemptHTTP2 {
+		t.Fatal("Telegram transport must attempt HTTP/2 despite the custom dialer")
+	}
 	if transport.MaxIdleConns != 200 || transport.MaxIdleConnsPerHost != 100 ||
 		transport.IdleConnTimeout != 90*time.Second {
 		t.Fatalf("unexpected idle connection limits: max=%d perHost=%d timeout=%s",
