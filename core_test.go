@@ -73,10 +73,31 @@ func TestRandomDeepCodeUsesExactLengthAndAlphabet(t *testing.T) {
 		if len(code) != 25 {
 			t.Fatalf("randomDeepCode(25) length = %d, want 25", len(code))
 		}
+	var hasLower, hasUpper, hasDigit bool
+	for i := 0; i < 100; i++ {
+		code, err := randomDeepCode(25)
+		if err != nil {
+			t.Fatalf("randomDeepCode(25) error = %v", err)
+		}
+		if len(code) != 25 {
+			t.Fatalf("randomDeepCode(25) length = %d, want 25", len(code))
+		}
+		hasLower, hasUpper, hasDigit = false, false, false
 		for _, char := range code {
 			if !strings.ContainsRune(alphabet, char) {
 				t.Fatalf("randomDeepCode returned unsupported character %q in %q", char, code)
 			}
+			switch {
+			case char >= 'a' && char <= 'z':
+				hasLower = true
+			case char >= 'A' && char <= 'Z':
+				hasUpper = true
+			case char >= '0' && char <= '9':
+				hasDigit = true
+			}
+		}
+		if !hasLower || !hasUpper || !hasDigit {
+			t.Fatalf("randomDeepCode must contain lowercase, uppercase, and digits: %q", code)
 		}
 	}
 }
@@ -170,7 +191,7 @@ func TestInviteExpiryAndRetryPolicy(t *testing.T) {
 }
 
 func TestRandomDeepCodeRejectsInvalidLength(t *testing.T) {
-	for _, length := range []int{0, -1} {
+	for _, length := range []int{0, -1, 1, 2} {
 		if code, err := randomDeepCode(length); err == nil || code != "" {
 			t.Errorf("randomDeepCode(%d) = (%q, %v), want empty code and error", length, code, err)
 		}
