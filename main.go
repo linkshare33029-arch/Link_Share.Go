@@ -165,7 +165,7 @@ func main() {
 	}
 	cancelStartup()
 
-	allowedUpdates := []string{"message", "channel_post", "callback_query", "chat_member"}
+	allowedUpdates := []string{"message", "channel_post", "callback_query"}
 	publicURL := strings.TrimRight(strings.TrimSpace(os.Getenv("RENDER_EXTERNAL_URL")), "/")
 	webhookSecret := strings.TrimSpace(os.Getenv("WEBHOOK_SECRET"))
 	if webhookSecret == "" {
