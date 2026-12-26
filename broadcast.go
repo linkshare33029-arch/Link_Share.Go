@@ -474,7 +474,9 @@ func (a *App) handleCancelCommand(ctx context.Context, msg *Message) {
 	if err != nil {
 		return
 	}
-	a.cancelBroadcast(ctx, ownerID, chatID)
+	if hadTask || pending {
+		a.cancelBroadcast(ctx, ownerID, chatID)
+	}
 	a.finishOwnerCommandAfterResponse(ctx, msg, cleanup, ownerMessageRef{
 		ChatID: chatID, MessageID: sent.MessageID,
 	})
