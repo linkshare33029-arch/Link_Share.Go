@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -196,4 +198,114 @@ func TestUpdateAndHandlerGuardsIgnoreIncompletePayloads(t *testing.T) {
 	app.handleCallbackQuery(context.Background(), &CallbackQuery{From: &User{ID: 1}})
 	app.handleStart(context.Background(), &Message{Chat: &Chat{ID: 1}}, "")
 	app.handleStart(context.Background(), &Message{From: &User{ID: 1}}, "")
+}
+
+func TestSendStartPageMediaAndTextBranches(t *testing.T) {
+	tests := []struct {
+		name          string
+		config        StartConfig
+		wantMethods   []string
+		wantProtected bool
+	}{
+		{
+			name:        "text only",
+			config:      StartConfig{ID: StartConfigID, Text: "Welcome {user_name}"},
+			wantMethods: []string{"sendMessage"},
+			wantProtected: true,
+		},
+		{
+			name: "photo",
+			config: StartConfig{
+				ID: StartConfigID, Text: "Welcome", MediaType: stringPtrForTest("photo"), MediaFileID: stringPtrForTest("photo-id"),
+			},
+			wantMethods: []string{"sendPhoto"},
+			wantProtected: true,
+		},
+		{
+			name: "animation",
+			config: StartConfig{
+				ID: StartConfigID, Text: "Welcome", MediaType: stringPtrForTest("animation"), MediaFileID: stringPtrForTest("animation-id"),
+			},
+			wantMethods: []string{"sendAnimation"},
+			wantProtected: true,
+		},
+		{
+			name: "long photo caption",
+			config: StartConfig{
+				ID: StartConfigID, Text: strings.Repeat("x", 1030), MediaType: stringPtrForTest("photo"), MediaFileID: stringPtrForTest("photo-id"),
+			},
+			wantMethods: []string{"sendPhoto", "sendMessage"},
+			wantProtected: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var methods []string
+			var protected []bool
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				methods = append(methods, strings.TrimPrefix(r.URL.Path, "/"))
+				var payload map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&payload)
+				protected = append(protected, payload["protect_content"] == true)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"ok":true,"result":{}}`))
+			}))
+			defer server.Close()
+
+			bot := &Bot{BaseURL: server.URL + "/", Client: server.Client(), Me: &User{ID: 9, FirstName: "Bot", Username: "example_bot"}}
+			store := &Store{startConfig: &tt.config}
+			app := NewApp(context.Background(), bot, store, map[int64]bool{})
+			msg := &Message{From: &User{ID: 77, FirstName: "Alice"}, Chat: &Chat{ID: 77}}
+			if !app.sendStartPage(context.Background(), msg) {
+				t.Fatal("sendStartPage() returned false")
+			}
+			if len(methods) != len(tt.wantMethods) {
+				t.Fatalf("Telegram methods = %#v, want %#v", methods, tt.wantMethods)
+			}
+			for i, want := range tt.wantMethods {
+				if methods[i] != want {
+					t.Errorf("method[%d] = %q, want %q", i, methods[i], want)
+				}
+				if protected[i] != tt.wantProtected {
+					t.Errorf("protect_content[%d] = %v, want %v", i, protected[i], tt.wantProtected)
+				}
+			}
+		})
+	}
+}
+
+func TestSendStartPageDisabledAndFallbackBehavior(t *testing.T) {
+	disabled := false
+	store := &Store{startConfig: &StartConfig{ID: StartConfigID, Enabled: &disabled}}
+	var calls int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"result":{}}`))
+	}))
+	bot := &Bot{BaseURL: server.URL + "/", Client: server.Client()}
+	app := NewApp(context.Background(), bot, store, map[int64]bool{})
+	msg := &Message{From: &User{ID: 1}, Chat: &Chat{ID: 1}}
+	if !app.sendStartPage(context.Background(), msg) || calls != 1 {
+		t.Fatalf("disabled Start page should send one unavailable prompt, success=%v calls=%d", calls == 1, calls)
+	}
+	server.Close()
+
+	var fallbackCalls int
+	fallbackServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fallbackCalls++
+		w.Header().Set("Content-Type", "application/json")
+		if fallbackCalls == 1 {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"ok":false,"error_code":500,"description":"failed"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"result":{}}`))
+	}))
+	defer fallbackServer.Close()
+	cfg := StartConfig{ID: StartConfigID, Text: "Welcome"}
+	app = NewApp(context.Background(), &Bot{BaseURL: fallbackServer.URL + "/", Client: fallbackServer.Client()}, &Store{startConfig: &cfg}, map[int64]bool{})
+	if !app.sendStartPage(context.Background(), msg) || fallbackCalls != 2 {
+		t.Fatalf("Start page fallback did not retry as text: success/calls=%v/%d", fallbackCalls == 2, fallbackCalls)
+	}
 }
