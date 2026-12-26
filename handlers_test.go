@@ -14,12 +14,12 @@ import (
 
 func TestRevokeRecordOnlyTreatsKnownInactiveLinksAsSuccess(t *testing.T) {
 	tests := []struct {
-		name           string
-		status         int
-		response       string
-		wantSuccess    bool
-		wantDBUpdate   bool
-		wantLastError  bool
+		name          string
+		status        int
+		response      string
+		wantSuccess   bool
+		wantDBUpdate  bool
+		wantLastError bool
 	}{
 		{
 			name:         "revoked successfully",
