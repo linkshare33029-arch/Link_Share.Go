@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 	"time"
 
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
+	"go.mongodb.org/mongo-driver/mongo/integration/mtest"
 )
 
 func TestDefaultPostConfig(t *testing.T) {
@@ -208,4 +210,121 @@ func TestStartConfigExplicitDisabledFlags(t *testing.T) {
 	if cfg.IsEnabled() || cfg.IsAboutEnabled() {
 		t.Fatal("explicitly disabled Start config flags should remain disabled")
 	}
+}
+
+func TestGetPostConfigCacheAndMissingDocument(t *testing.T) {
+	cached := PostConfig{ID: "post", Caption: "cached", Button: "cached button"}
+	store := &Store{postConfig: &cached}
+	got, err := store.GetPostConfig(context.Background())
+	if err != nil || got.Caption != "cached" {
+		t.Fatalf("cached GetPostConfig() = %#v, %v", got, err)
+	}
+
+	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
+	defer mt.Close()
+	mt.Run("missing post config", func(mt *mtest.T) {
+		mt.AddMockResponses(mtest.CreateCursorResponse(0, "test.settings", mtest.FirstBatch))
+		store := &Store{Settings: mt.Coll}
+		got, err := store.GetPostConfig(context.Background())
+		if err != nil {
+			t.Fatalf("GetPostConfig() error = %v", err)
+		}
+		if got.Caption != DefaultCaption || got.Button != DefaultButton {
+			t.Fatalf("missing post config did not use defaults: %#v", got)
+		}
+	})
+}
+
+func TestGetPostConfigNormalizesLegacyAndEmptyFields(t *testing.T) {
+	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
+	defer mt.Close()
+	mt.Run("legacy post config", func(mt *mtest.T) {
+		mt.AddMockResponses(mtest.CreateCursorResponse(0, "test.settings", mtest.FirstBatch, bson.D{
+			{Key: "_id", Value: "post"},
+			{Key: "caption", Value: OldDefaultCap},
+			{Key: "button", Value: ""},
+			{Key: "caption_entities", Value: bson.A{bson.D{{Key: "type", Value: "bold"}}}},
+		}))
+		store := &Store{Settings: mt.Coll}
+		got, err := store.GetPostConfig(context.Background())
+		if err != nil {
+			t.Fatalf("GetPostConfig() error = %v", err)
+		}
+		if got.Caption != DefaultCaption || got.Button != DefaultButton || len(got.CaptionEntities) != 0 {
+			t.Fatalf("legacy post config was not normalized: %#v", got)
+		}
+	})
+}
+
+func TestGetStartConfigCacheAndMissingDocument(t *testing.T) {
+	cached := StartConfig{ID: StartConfigID, Text: "cached"}
+	store := &Store{startConfig: &cached}
+	got, err := store.GetStartConfig(context.Background())
+	if err != nil || got.Text != "cached" {
+		t.Fatalf("cached GetStartConfig() = %#v, %v", got, err)
+	}
+
+	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
+	defer mt.Close()
+	mt.Run("missing start config", func(mt *mtest.T) {
+		mt.AddMockResponses(mtest.CreateCursorResponse(0, "test.settings", mtest.FirstBatch))
+		store := &Store{Settings: mt.Coll}
+		got, err := store.GetStartConfig(context.Background())
+		if err != nil {
+			t.Fatalf("GetStartConfig() error = %v", err)
+		}
+		if got.ID != StartConfigID || !got.IsEnabled() || !got.IsAboutEnabled() {
+			t.Fatalf("missing start config did not use defaults: %#v", got)
+		}
+	})
+}
+
+func TestFindUIStateAndBatchFindUIStates(t *testing.T) {
+	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
+	defer mt.Close()
+	mt.Run("find one state", func(mt *mtest.T) {
+		mt.AddMockResponses(mtest.CreateCursorResponse(0, "test.owner_ui", mtest.FirstBatch, bson.D{
+			{Key: "_id", Value: "home:1"},
+			{Key: "message_id", Value: int64(11)},
+		}))
+		store := &Store{UIState: mt.Coll}
+		got := store.FindUIState(context.Background(), "home:1")
+		if got == nil || got.MessageID != 11 {
+			t.Fatalf("FindUIState() = %#v, want message 11", got)
+		}
+	})
+
+	mt.Run("find multiple states", func(mt *mtest.T) {
+		mt.AddMockResponses(mtest.CreateCursorResponse(0, "test.owner_ui", mtest.FirstBatch,
+			bson.D{{Key: "_id", Value: "home:1"}, {Key: "message_id", Value: int64(11)}},
+			bson.D{{Key: "_id", Value: "prompt:1"}, {Key: "prompt_message_id", Value: int64(22)}},
+		))
+		store := &Store{UIState: mt.Coll}
+		got := store.FindUIStates(context.Background(), []string{"home:1", "prompt:1"})
+		if got["home:1"] == nil || got["home:1"].MessageID != 11 ||
+			got["prompt:1"] == nil || got["prompt:1"].PromptMessageID != 22 {
+			t.Fatalf("FindUIStates() returned unexpected states: %#v", got)
+		}
+	})
+}
+
+func TestStoreUIStateWriteHelpersAndCleanup(t *testing.T) {
+	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
+	defer mt.Close()
+	mt.Run("write and cleanup state", func(mt *mtest.T) {
+		mt.AddMockResponses(
+			mtest.CreateSuccessResponse(),
+			mtest.CreateSuccessResponse(),
+			mtest.CreateSuccessResponse(),
+			mtest.CreateSuccessResponse(),
+		)
+		store := &Store{UIState: mt.Coll, startConfig: &StartConfig{ID: StartConfigID}}
+		store.AddUIStatePrompt(context.Background(), "picker:1", 55)
+		store.UpsertUIState(context.Background(), "picker:1", bson.M{"message_id": int64(9)})
+		store.DeleteUIState(context.Background(), "picker:1")
+		store.CleanupEmptyStartConfig(context.Background())
+		if store.startConfig != nil {
+			t.Fatal("CleanupEmptyStartConfig did not invalidate the cached Start config")
+		}
+	})
 }
