@@ -157,8 +157,8 @@ func TestBotAPIMethodWrappers(t *testing.T) {
 	defer server.Close()
 
 	bot := &Bot{
-		BaseURL:    server.URL + "/",
-		Client:     server.Client(),
+		BaseURL: server.URL + "/",
+		Client:  server.Client(),
 	}
 	ctx := context.Background()
 	entities := []json.RawMessage{json.RawMessage(`{"type":"bold","offset":0,"length":1}`)}
