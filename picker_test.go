@@ -111,7 +111,7 @@ func TestChatPickerTarget(t *testing.T) {
 }
 
 func TestPickerReplyKeyboardFilters(t *testing.T) {
-	keyboard := pickerReplyKeyboard()
+	keyboard, _, _ := pickerReplyKeyboard()
 	if len(keyboard.Keyboard) != 1 || len(keyboard.Keyboard[0]) != 2 {
 		t.Fatalf("expected exactly one row with two chat options, got %#v", keyboard.Keyboard)
 	}
