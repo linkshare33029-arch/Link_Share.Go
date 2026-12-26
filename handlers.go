@@ -783,6 +783,24 @@ func (a *App) scheduleExpiry(rec IssuedLink) {
 	go a.expireOneLink(taskCtx, key, rec)
 }
 
+func (a *App) scheduleRevokeReportRetry(rec IssuedLink) {
+	next := time.Now().UTC().Add(inviteRevokeRetryInterval)
+	ctx, cancel := context.WithTimeout(a.RootCtx, 10*time.Second)
+	result, err := a.Store.Issued.UpdateOne(ctx, bson.M{"_id": rec.ID, "revoked": false}, bson.M{
+		"$set": bson.M{"next_revoke_at": next},
+	})
+	cancel()
+	if err != nil {
+		log.Printf("Could not persist invite revoke report retry for chat %d: %v", rec.ChatID, err)
+		return
+	}
+	if result.MatchedCount == 0 {
+		return
+	}
+	rec.NextRevokeAt = &next
+	a.scheduleExpiry(rec)
+}
+
 func (a *App) expireOneLink(taskCtx context.Context, key string, rec IssuedLink) {
 	defer func() {
 		a.expiryMu.Lock()
@@ -875,18 +893,52 @@ func (a *App) expireOneLink(taskCtx context.Context, key string, rec IssuedLink)
 		html.EscapeString(lastError),
 		inviteRevokeMaxRetries,
 	)
-	notifyCtx, cancel := context.WithTimeout(a.RootCtx, 20*time.Second)
-	defer cancel()
+	notifyCtx, cancel := context.WithCancel(a.RootCtx)
+	notified := make(map[int64]struct{}, len(rec.NotifiedOwnerIDs))
+	for _, ownerID := range rec.NotifiedOwnerIDs {
+		notified[ownerID] = struct{}{}
+	}
 	for ownerID := range a.OwnerIDs {
+		if _, alreadyNotified := notified[ownerID]; alreadyNotified {
+			continue
+		}
 		if _, err := a.Bot.SendMessage(notifyCtx, SendMessageParams{
 			ChatID: ownerID,
 			Text:   details,
 		}); err != nil {
 			log.Printf("Could not notify owner %d about failed invite revoke: %v", ownerID, err)
+			continue
+		}
+		if _, err := a.Store.Issued.UpdateOne(notifyCtx, bson.M{"_id": rec.ID}, bson.M{
+			"$addToSet": bson.M{"notified_owner_ids": ownerID},
+		}); err != nil {
+			log.Printf("Could not persist invite revoke report delivery for owner %d: %v", ownerID, err)
+			continue
+		}
+		notified[ownerID] = struct{}{}
+		rec.NotifiedOwnerIDs = append(rec.NotifiedOwnerIDs, ownerID)
+	}
+	cancel()
+
+	allOwnersNotified := len(a.OwnerIDs) > 0
+	for ownerID := range a.OwnerIDs {
+		if _, ok := notified[ownerID]; !ok {
+			allOwnersNotified = false
+			break
 		}
 	}
-	_, _ = a.Store.Issued.DeleteOne(notifyCtx, bson.M{"_id": rec.ID})
-}
+	if !allOwnersNotified {
+		a.scheduleRevokeReportRetry(rec)
+		return
+	}
+
+	deleteCtx, deleteCancel := context.WithTimeout(a.RootCtx, 10*time.Second)
+	if _, err := a.Store.Issued.DeleteOne(deleteCtx, bson.M{"_id": rec.ID}); err != nil {
+		log.Printf("Could not delete invite record after owner report delivery for chat %d: %v", rec.ChatID, err)
+		a.scheduleRevokeReportRetry(rec)
+	}
+	deleteCancel()
+
 
 
 // --- Owner UI Panel Helpers ---
