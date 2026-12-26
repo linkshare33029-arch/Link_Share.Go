@@ -338,6 +338,23 @@ func settingsKeyboard(backCallback string) *InlineKeyboardMarkup {
 	return &InlineKeyboardMarkup{InlineKeyboard: rows}
 }
 
+func chatDetailBody(item ChatDoc, deepLink string) string {
+	return fmt.Sprintf(
+		"<b><u>CHAT DETAILS</u></b>\n\n<i>Chat Name: %s\n\nDeeplink: %s</i>",
+		html.EscapeString(item.Title),
+		html.EscapeString(deepLink),
+	)
+}
+
+func pickerPanelKeyboard(backCallback string) *InlineKeyboardMarkup {
+	if backCallback == "" {
+		backCallback = "home"
+	}
+	return &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{
+		{{Text: "❮❮ " + smallCapsLabel("Back"), CallbackData: backCallback}},
+	}}
+}
+
 func detailKeyboard(code string) *InlineKeyboardMarkup {
 	return &InlineKeyboardMarkup{
 		InlineKeyboard: [][]InlineKeyboardButton{
@@ -432,7 +449,7 @@ func commandsPage(page int) (string, *InlineKeyboardMarkup, int) {
 	for _, entry := range selected {
 		lines = append(lines, fmt.Sprintf("<b>%s</b> — <i>%s</i>", html.EscapeString(entry.Cmd), html.EscapeString(entry.Desc)))
 	}
-	body := fmt.Sprintf("<b><i>✦ ᴏᴡɴᴇʀ ᴄᴏᴍᴍᴀɴᴅs</i></b>\n\n%s\n\n<i>Page %d of %d</i>", strings.Join(lines, "\n"), page+1, total)
+	body := fmt.Sprintf("<b><u>OWNER COMMANDS</u></b>\n\n<i>%s</i>\n\n<i>Page %d of %d</i>", strings.Join(lines, "\n"), page+1, total)
 
 	rows := make([][]InlineKeyboardButton, 0)
 	var nav []InlineKeyboardButton
