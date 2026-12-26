@@ -269,8 +269,7 @@ func NewStore(ctx context.Context, uri, dbName string) (*Store, error) {
 		ApplyURI(uri).
 		SetServerSelectionTimeout(20 * time.Second).
 		SetConnectTimeout(20 * time.Second).
-		SetMaxPoolSize(50).
-		SetMinPoolSize(5)
+.SetMaxPoolSize(20)
 
 	client, err := mongo.Connect(ctx, opts)
 	if err != nil {
