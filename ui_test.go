@@ -1,0 +1,69 @@
+package main
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestOwnerPanelButtonLayout(t *testing.T) {
+	keyboard := allSettingsKeyboard(false)
+	if len(keyboard.InlineKeyboard) != 2 {
+		t.Fatalf("root panel should have two button rows, got %d", len(keyboard.InlineKeyboard))
+	}
+	if len(keyboard.InlineKeyboard[0]) != 1 || keyboard.InlineKeyboard[0][0].CallbackData != "allsettings:links" {
+		t.Fatalf("first row should contain only Links Post: %#v", keyboard.InlineKeyboard[0])
+	}
+	if len(keyboard.InlineKeyboard[1]) != 2 {
+		t.Fatalf("second row should contain Start and Chats: %#v", keyboard.InlineKeyboard[1])
+	}
+	if keyboard.InlineKeyboard[1][0].CallbackData != "allsettings:start" ||
+		keyboard.InlineKeyboard[1][1].CallbackData != "allsettings:chats" {
+		t.Fatalf("unexpected second row callbacks: %#v", keyboard.InlineKeyboard[1])
+	}
+	if keyboard.InlineKeyboard[0][0].Text != smallCapsLabel("Links Post") {
+		t.Fatalf("internal UI labels must use small-caps mapping")
+	}
+}
+
+func TestCommandSubpageHasFixedParentBack(t *testing.T) {
+	_, keyboard, _ := commandsPage(0)
+	if len(keyboard.InlineKeyboard) == 0 {
+		t.Fatal("command panel must include a Back button")
+	}
+	last := keyboard.InlineKeyboard[len(keyboard.InlineKeyboard)-1]
+	if len(last) != 1 || last[0].CallbackData != "allsettings:home" {
+		t.Fatalf("command Back button must map to All Settings root: %#v", last)
+	}
+	if !strings.HasPrefix(last[0].Text, "❮❮ ") {
+		t.Fatalf("Back button prefix missing: %q", last[0].Text)
+	}
+}
+
+func TestDetailBackUsesExactParent(t *testing.T) {
+	keyboard := detailKeyboard("code123", "allsettings:chats")
+	if len(keyboard.InlineKeyboard) != 2 {
+		t.Fatalf("chat details should have Replace and Back rows, got %#v", keyboard.InlineKeyboard)
+	}
+	last := keyboard.InlineKeyboard[1][0]
+	if last.CallbackData != "allsettings:chats" {
+		t.Fatalf("Back callback = %q, want exact parent callback", last.CallbackData)
+	}
+	if !strings.HasPrefix(last.Text, "❮❮ ") {
+		t.Fatalf("Back button prefix missing: %q", last.Text)
+	}
+}
+
+func TestPanelBodyHeadingAndItalicBody(t *testing.T) {
+	bot := &User{ID: 7, FirstName: "Nino", Username: "nino"}
+	bodies := []string{
+		allSettingsBody(bot),
+		homeText(),
+		chatsRootBody(),
+		chatDetailBody(ChatDoc{Title: "Example"}, "https://t.me/nino?start=code"),
+	}
+	for i, body := range bodies {
+		if !strings.Contains(body, "<b><u>") || !strings.Contains(body, "</u></b>\n\n<i>") {
+			t.Errorf("panel %d must use an uppercase bold-underlined heading and italic body: %s", i, body)
+		}
+	}
+}
