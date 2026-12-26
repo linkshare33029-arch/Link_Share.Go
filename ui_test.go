@@ -67,3 +67,13 @@ func TestPanelBodyHeadingAndItalicBody(t *testing.T) {
 		}
 	}
 }
+
+func TestMainKeyboardPreservesDestinationNames(t *testing.T) {
+	keyboard := mainKeyboard([]ChatDoc{{Title: "Example Channel"}}, 0, "", false)
+	if len(keyboard.InlineKeyboard) != 1 || len(keyboard.InlineKeyboard[0]) != 1 {
+		t.Fatalf("unexpected chat keyboard shape: %#v", keyboard.InlineKeyboard)
+	}
+	if got := keyboard.InlineKeyboard[0][0].Text; got != "Example Channel" {
+		t.Fatalf("chat title was reformatted: got %q", got)
+	}
+}
