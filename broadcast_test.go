@@ -3,6 +3,9 @@ package main
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"go.mongodb.org/mongo-driver/bson"
@@ -98,6 +101,65 @@ func TestUpdateBroadcastTaskRequiresAnActiveCheckpoint(t *testing.T) {
 		task := &BroadcastTaskDoc{ID: "task-2", Status: "running"}
 		if err := app.updateBroadcastTask(task); err == nil {
 			t.Fatal("updateBroadcastTask() unexpectedly updated a missing/cancelled checkpoint")
+		}
+	})
+}
+
+func TestStartBroadcastTaskRejectsMissingSource(t *testing.T) {
+	app := &App{}
+	if err := app.startBroadcastTask(context.Background(), nil, 999, 111, false); err == nil {
+		t.Fatal("startBroadcastTask() accepted a missing source message")
+	}
+}
+
+func TestRunBroadcastCopyMarksUncertainDeliveryForReview(t *testing.T) {
+	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
+	mt.Run("uncertain copy", func(mt *mtest.T) {
+		mt.AddMockResponses(
+			mtest.CreateSuccessResponse(bson.E{Key: "n", Value: 1}, bson.E{Key: "nModified", Value: 1}),
+			mtest.CreateSuccessResponse(bson.E{Key: "n", Value: 1}, bson.E{Key: "nModified", Value: 1}),
+			mtest.CreateSuccessResponse(bson.E{Key: "n", Value: 1}, bson.E{Key: "nModified", Value: 1}),
+		)
+		var copyCalls, sendCalls int
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/copyMessage"):
+				copyCalls++
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"ok":false,"error_code":500,"description":"temporary copy failure"}`))
+			case strings.HasSuffix(r.URL.Path, "/sendMessage"):
+				sendCalls++
+				_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":9,"chat":{"id":999,"type":"private"}}}`))
+			default:
+				t.Errorf("unexpected Telegram method path: %s", r.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer server.Close()
+
+		app := &App{
+			Bot:      &Bot{BaseURL: server.URL + "/botTOKEN/", Client: server.Client()},
+			Store:    &Store{BroadcastTasks: mt.Coll, UIStates: mt.Coll},
+			RootCtx:  context.Background(),
+			OwnerIDs: map[int64]bool{999: true},
+		}
+		task := &BroadcastTaskDoc{
+			ID:              "broadcast-task:999:test",
+			OwnerID:         999,
+			ChatID:          999,
+			SourceChatID:    -100123,
+			SourceMessageID: 55,
+			RecipientIDs:    []int64{111},
+		}
+		if app.runBroadcastCopy(context.Background(), task) {
+			t.Fatal("runBroadcastCopy() unexpectedly treated an uncertain copy as successful")
+		}
+		if task.Status != "needs_review" || task.LastError == "" {
+			t.Fatalf("uncertain copy state = status %q, error %q", task.Status, task.LastError)
+		}
+		if copyCalls != 1 || sendCalls != 1 {
+			t.Fatalf("Telegram calls: copy=%d owner_notice=%d, want 1 each and no retry", copyCalls, sendCalls)
 		}
 	})
 }
