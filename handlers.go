@@ -27,6 +27,7 @@ type App struct {
 
 	expiryMu      sync.Mutex
 	expiryCancels map[string]context.CancelFunc
+	pickerMu      sync.Mutex
 
 	broadcastMu       sync.Mutex
 	broadcastCancels  map[int64]context.CancelFunc
@@ -403,14 +404,12 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 		ExpiresAt:  expiresAt,
 		Revoked:    false,
 	}
-	insertDone := make(chan struct{})
+	insertResult := make(chan error, 1)
 	go func(rec IssuedLink) {
-		defer close(insertDone)
 		dbCtx, dbCancel := context.WithTimeout(a.RootCtx, 10*time.Second)
 		defer dbCancel()
-		if _, err := a.Store.Issued.InsertOne(dbCtx, rec); err != nil {
-			log.Printf("Failed to persist issued invite record: %v", err)
-		}
+		_, err := a.Store.Issued.InsertOne(dbCtx, rec)
+		insertResult <- err
 	}(record)
 
 	buttonText := cfg.Button
@@ -504,7 +503,7 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 		log.Printf("Link-post delivery failed for chat %d: %v", chatDoc.ChatID, sendErr)
 		_ = a.Bot.RevokeChatInviteLink(ctx, chatDoc.ChatID, invite.InviteLink)
 		go func(id primitive.ObjectID) {
-			<-insertDone
+			<-insertResult
 			delCtx, delCancel := context.WithTimeout(a.RootCtx, 10*time.Second)
 			defer delCancel()
 			_, _ = a.Store.Issued.DeleteOne(delCtx, bson.M{"_id": id})
@@ -521,6 +520,16 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 		return sendErr == nil
 	}
 
+	if insertErr := <-insertResult; insertErr != nil {
+		log.Printf("Failed to persist issued invite record for chat %d: %v", chatDoc.ChatID, insertErr)
+		_ = a.Bot.RevokeChatInviteLink(ctx, chatDoc.ChatID, invite.InviteLink)
+		_, sendErr := a.Bot.SendMessage(ctx, SendMessageParams{
+			ChatID:         msg.Chat.ID,
+			Text:           "<i>Something went wrong while saving your invite. The link has been revoked. Please try again.</i>",
+			ProtectContent: protectContent,
+		})
+		return sendErr == nil
+	}
 	a.scheduleExpiry(record)
 
 	// On-demand lightweight privacy check ONLY when a user actually taps this deeplink (30s cooldown, zero idle traffic).
@@ -1839,6 +1848,8 @@ func (a *App) handlePickerBack(ctx context.Context, msg *Message) {
 	if msg.From == nil || !a.isOwner(msg.From.ID) {
 		return
 	}
+	a.pickerMu.Lock()
+	defer a.pickerMu.Unlock()
 	key := fmt.Sprintf("picker:%d", msg.From.ID)
 	state := a.Store.FindUIState(ctx, key)
 	if state == nil {
@@ -1881,6 +1892,8 @@ func (a *App) processChatSelection(ctx context.Context, msg *Message, chatID int
 	if msg == nil || msg.From == nil || !a.isOwner(msg.From.ID) || msg.Chat == nil {
 		return
 	}
+	a.pickerMu.Lock()
+	defer a.pickerMu.Unlock()
 	key := fmt.Sprintf("picker:%d", msg.From.ID)
 	state := a.Store.FindUIState(ctx, key)
 	if state == nil {
