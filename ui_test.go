@@ -212,3 +212,23 @@ func TestSmallCapsLabelPreservesUnsupportedCharacters(t *testing.T) {
 		t.Fatalf("smallCapsLabel() = %q, want %q", got, want)
 	}
 }
+
+func TestDefaultStartAndAboutPanelsUseRequiredFormatting(t *testing.T) {
+	bot := &User{ID: 7, FirstName: "<Bot>", Username: "example_bot"}
+	start := renderStartText(StartConfig{}, bot, nil)
+	if !strings.Contains(start, "<b><u>WELCOME TO ") || !strings.Contains(start, "</u></b>\n\n<i>") {
+		t.Fatalf("default Start text is missing the required heading/body formatting: %s", start)
+	}
+	if strings.Contains(start, "<Bot>") {
+		t.Fatalf("default Start text did not escape the bot name: %s", start)
+	}
+
+	about := renderAbout(bot)
+	if !strings.Contains(about, "<b><u>ABOUT ME</u></b>\n\n<i>") ||
+		!strings.Contains(about, "<b><u>INFORMATION</u></b>\n<i>") {
+		t.Fatalf("About text is missing the required heading/body formatting: %s", about)
+	}
+	if strings.Contains(about, "<Bot>") {
+		t.Fatalf("About text did not escape the bot name: %s", about)
+	}
+}
