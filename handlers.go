@@ -884,11 +884,7 @@ func (a *App) trackOwnerPrompt(ctx context.Context, ownerID, chatID, messageID i
 	if ownerID <= 0 || chatID == 0 || messageID == 0 {
 		return
 	}
-	a.Store.UpsertUIState(ctx, fmt.Sprintf("result_prompt:%d", ownerID), bson.M{
-		"action":            "command_result",
-		"panel_chat_id":     chatID,
-		"prompt_message_id": messageID,
-	})
+	a.Store.TrackUIStatePrompt(ctx, fmt.Sprintf("result_prompt:%d", ownerID), chatID, messageID)
 }
 
 func (a *App) clearOwnerPrompt(ctx context.Context, ownerID int64) {
@@ -974,6 +970,9 @@ func (a *App) snapshotOwnerUI(ctx context.Context, chatID, ownerID int64) *owner
 			}
 		case 6:
 			addPrompt(ownerMessageRef{ChatID: state.PanelChatID, MessageID: state.PromptMessageID})
+			for _, messageID := range state.ExtraPromptMessageIDs {
+				addPrompt(ownerMessageRef{ChatID: state.PanelChatID, MessageID: messageID})
+			}
 		}
 	}
 	return cleanup
