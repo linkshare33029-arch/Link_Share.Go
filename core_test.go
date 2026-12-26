@@ -279,10 +279,10 @@ func TestRenderStartTextWithoutBotInfo(t *testing.T) {
 func TestIssuedLinkRetryCheckpointBSONRoundTrip(t *testing.T) {
 	nextRetry := time.Date(2026, 12, 27, 1, 2, 3, 0, time.UTC)
 	original := IssuedLink{
-		InviteLink:      "https://t.me/+example",
-		RevokeAttempts:  2,
-		NextRevokeAt:    &nextRetry,
-		LastRevokeError: "temporary Telegram error",
+		InviteLink:       "https://t.me/+example",
+		RevokeAttempts:   2,
+		NextRevokeAt:     &nextRetry,
+		LastRevokeError:  "temporary Telegram error",
 		NotifiedOwnerIDs: []int64{111, 222},
 	}
 	encoded, err := bson.Marshal(original)
