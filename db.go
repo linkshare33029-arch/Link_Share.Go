@@ -218,6 +218,29 @@ type UIStateDoc struct {
 	UpdatedAt       *time.Time `bson:"updated_at,omitempty"`
 }
 
+type BroadcastTaskDoc struct {
+	ID               string    `bson:"_id"`
+	OwnerID          int64     `bson:"owner_id"`
+	ChatID           int64     `bson:"chat_id"`
+	SourceChatID     int64     `bson:"source_chat_id"`
+	SourceMessageID  int64     `bson:"source_message_id"`
+	RecipientIDs     []int64   `bson:"recipient_ids"`
+	NextIndex        int       `bson:"next_index"`
+	Pin              bool      `bson:"pin"`
+	Delivered        int       `bson:"delivered"`
+	Failed           int       `bson:"failed"`
+	Pinned           int       `bson:"pinned"`
+	PinFailed        int       `bson:"pin_failed"`
+	Status           string    `bson:"status"`
+	Operation        string    `bson:"operation,omitempty"`
+	CurrentUserID    int64     `bson:"current_user_id,omitempty"`
+	CurrentMessageID int64     `bson:"current_message_id,omitempty"`
+	RetryAt          *time.Time `bson:"retry_at,omitempty"`
+	LastError        string    `bson:"last_error,omitempty"`
+	CreatedAt        time.Time `bson:"created_at"`
+	UpdatedAt        time.Time `bson:"updated_at"`
+}
+
 type Store struct {
 	Client   *mongo.Client
 	DB       *mongo.Database
@@ -225,7 +248,8 @@ type Store struct {
 	Settings *mongo.Collection
 	Issued   *mongo.Collection
 	UIState  *mongo.Collection
-	Users    *mongo.Collection
+	Users           *mongo.Collection
+	BroadcastTasks  *mongo.Collection
 
 	// High-performance in-memory caches
 	cacheMu       sync.RWMutex
@@ -263,7 +287,8 @@ func NewStore(ctx context.Context, uri, dbName string) (*Store, error) {
 		Settings:      db.Collection("settings"),
 		Issued:        db.Collection("issued_links"),
 		UIState:       db.Collection("owner_ui"),
-		Users:         db.Collection("users"),
+		Users:          db.Collection("users"),
+		BroadcastTasks: db.Collection("broadcast_tasks"),
 		chatsByCode:   make(map[string]ChatDoc),
 		chatsByChatID: make(map[int64]ChatDoc),
 	}
@@ -306,6 +331,17 @@ func (s *Store) init(ctx context.Context) error {
 		{
 			Keys:    bson.D{{Key: "chat_id", Value: 1}, {Key: "user_id", Value: 1}, {Key: "created_at", Value: -1}},
 			Options: options.Index().SetName("invite_user_lookup"),
+		},
+	})
+
+	_, _ = s.BroadcastTasks.Indexes().CreateMany(ctx, []mongo.IndexModel{
+		{
+			Keys:    bson.D{{Key: "status", Value: 1}, {Key: "updated_at", Value: 1}},
+			Options: options.Index().SetName("broadcast_recovery"),
+		},
+		{
+			Keys:    bson.D{{Key: "owner_id", Value: 1}},
+			Options: options.Index().SetName("broadcast_owner"),
 		},
 	})
 
