@@ -88,6 +88,9 @@ const (
 )
 
 func tryEnqueueUpdate(ctx context.Context, queue chan<- Update, update Update) bool {
+	if ctx.Err() != nil {
+		return false
+	}
 	select {
 	case <-ctx.Done():
 		return false
