@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -165,5 +166,49 @@ func TestStartSettingsKeyboardBackUsesProvidedParent(t *testing.T) {
 	}
 	if !strings.HasPrefix(last[0].Text, "❮❮ ") {
 		t.Fatalf("Back prefix missing from %q", last[0].Text)
+	}
+}
+
+func TestMainKeyboardPaginationAndClamping(t *testing.T) {
+	items := make([]ChatDoc, 25)
+	for i := range items {
+		items[i] = ChatDoc{Title: fmt.Sprintf("Chat %02d", i+1), Code: fmt.Sprintf("code-%02d", i+1)}
+	}
+	first := mainKeyboard(items, 0, "", false)
+	if len(first.InlineKeyboard) != 11 {
+		t.Fatalf("first page should contain 10 chat rows and one navigation row, got %d rows", len(first.InlineKeyboard))
+	}
+	if first.InlineKeyboard[0][0].Text != "Chat 01" || first.InlineKeyboard[9][1].Text != "Chat 20" {
+		t.Fatalf("first page contains unexpected chats: %#v", first.InlineKeyboard)
+	}
+	last := mainKeyboard(items, 99, "", false)
+	if len(last.InlineKeyboard) != 4 {
+		t.Fatalf("clamped last page should contain 3 chat rows and one navigation row, got %d rows", len(last.InlineKeyboard))
+	}
+	if last.InlineKeyboard[0][0].Text != "Chat 21" || last.InlineKeyboard[2][0].Text != "Chat 25" {
+		t.Fatalf("last page contains unexpected chats: %#v", last.InlineKeyboard)
+	}
+}
+
+func TestCommandsPageClampsAndKeepsRootBack(t *testing.T) {
+	firstBody, firstKeyboard, firstPage := commandsPage(-5)
+	if firstPage != 0 || !strings.Contains(firstBody, "Page 1 of") {
+		t.Fatalf("negative page was not clamped to first page: page=%d body=%q", firstPage, firstBody)
+	}
+	lastBody, lastKeyboard, lastPage := commandsPage(100)
+	if lastPage != 1 || !strings.Contains(lastBody, "Page 2 of 2") {
+		t.Fatalf("out-of-range page was not clamped to last page: page=%d body=%q", lastPage, lastBody)
+	}
+	for _, keyboard := range []*InlineKeyboardMarkup{firstKeyboard, lastKeyboard} {
+		lastRow := keyboard.InlineKeyboard[len(keyboard.InlineKeyboard)-1]
+		if len(lastRow) != 1 || lastRow[0].CallbackData != "allsettings:home" {
+			t.Fatalf("command pages must keep the fixed root Back target: %#v", lastRow)
+		}
+	}
+}
+
+func TestSmallCapsLabelPreservesUnsupportedCharacters(t *testing.T) {
+	if got, want := smallCapsLabel("Add X-2!"), "ᴀᴅᴅ x-2!"; got != want {
+		t.Fatalf("smallCapsLabel() = %q, want %q", got, want)
 	}
 }
