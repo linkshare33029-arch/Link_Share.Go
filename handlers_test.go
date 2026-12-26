@@ -186,3 +186,14 @@ func TestRestorePendingExpiriesSchedulesStoredLinks(t *testing.T) {
 		app.cancelExpiryTask(id.Hex())
 	})
 }
+
+func TestUpdateAndHandlerGuardsIgnoreIncompletePayloads(t *testing.T) {
+	app := &App{RootCtx: context.Background()}
+	app.handleUpdate(Update{})
+	app.handleChatMember(context.Background(), nil)
+	app.handleChatMember(context.Background(), &ChatMemberUpdated{Chat: &Chat{ID: -100123}})
+	app.handleCallbackQuery(context.Background(), nil)
+	app.handleCallbackQuery(context.Background(), &CallbackQuery{From: &User{ID: 1}})
+	app.handleStart(context.Background(), &Message{Chat: &Chat{ID: 1}}, "")
+	app.handleStart(context.Background(), &Message{From: &User{ID: 1}}, "")
+}
