@@ -156,6 +156,9 @@ func main() {
 	if err := app.restorePendingExpiries(startupCtx); err != nil {
 		log.Printf("Warning restoring pending expiries: %v", err)
 	}
+	if err := app.restorePendingBroadcasts(startupCtx); err != nil {
+		log.Printf("Warning restoring pending broadcasts: %v", err)
+	}
 	cancelStartup()
 
 	allowedUpdates := []string{"message", "channel_post", "callback_query", "chat_member", "chat_join_request"}
