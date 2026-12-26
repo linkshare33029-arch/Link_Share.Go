@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: link-share-go-template
+    runtime: go
+    region: singapore
+    plan: free
+    buildCommand: go build -trimpath -ldflags="-s -w" -o link-share .
+    startCommand: ./link-share
+    healthCheckPath: /health
+    autoDeployTrigger: commit
+    envVars:
+      - key: BOT_TOKEN
+        sync: false
+      - key: OWNER_IDS
+        sync: false
+      - key: URI
+        sync: false
+      - key: DB_NAME
+        value: link_share
