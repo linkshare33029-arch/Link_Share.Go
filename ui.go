@@ -372,7 +372,7 @@ func homeText() string {
 }
 
 func chatsRootBody() string {
-	return "<b><u>CHATS</u></b>\n\n<i>Manage your added chats.</i>"
+	return "<b><u>CHATS</u></b>\n\n<i>Manage your saved channels and groups used for invite-link delivery.</i>"
 }
 
 func chatsRootKeyboard() *InlineKeyboardMarkup {
