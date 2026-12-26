@@ -163,7 +163,6 @@ func TestBotAPIMethodWrappers(t *testing.T) {
 	bot := &Bot{
 		BaseURL:    server.URL + "/",
 		Client:     server.Client(),
-		PollClient: server.Client(),
 	}
 	ctx := context.Background()
 	entities := []json.RawMessage{json.RawMessage(`{"type":"bold","offset":0,"length":1}`)}
@@ -186,8 +185,6 @@ func TestBotAPIMethodWrappers(t *testing.T) {
 		{name: "setWebhook", call: func() error {
 			return bot.SetWebhook(ctx, "https://example.com/hook", "secret", []string{"message"}, false)
 		}},
-		{name: "deleteWebhook", call: func() error { return bot.DeleteWebhook(ctx, true) }},
-		{name: "getUpdates", call: func() error { _, err := bot.GetUpdates(ctx, 1, 0, []string{"message"}); return err }},
 		{name: "sendMessage default parse mode", call: func() error {
 			_, err := bot.SendMessage(ctx, SendMessageParams{ChatID: 1, Text: "hello"})
 			return err
@@ -251,8 +248,8 @@ func TestNewBotUsesBoundedHTTPTransport(t *testing.T) {
 	if bot.Token != "token" || bot.BaseURL != "https://api.telegram.org/bottoken/" {
 		t.Fatalf("unexpected bot identity/configuration: %#v", bot)
 	}
-	if bot.Client == nil || bot.PollClient == nil || bot.Client == bot.PollClient {
-		t.Fatal("NewBot must initialize distinct request and polling clients")
+	if bot.Client == nil {
+		t.Fatal("NewBot must initialize the webhook HTTP client")
 	}
 	if bot.Client.Timeout != 30*time.Second {
 		t.Fatalf("unexpected HTTP client timeout: %s", bot.Client.Timeout)
