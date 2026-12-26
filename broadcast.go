@@ -261,13 +261,15 @@ func (a *App) runBroadcast(ctx context.Context, task BroadcastTaskDoc) {
 		a.broadcastMu.Unlock()
 	}()
 
-	floodCtx := withFloodWaitHandler(ctx, func(_ string, retryAfter int, receivedAt time.Time) {
+	floodCtx := withFloodWaitHandler(ctx, func(_ string, retryAfter int, receivedAt time.Time) error {
 		retryAt := receivedAt.UTC().Add(time.Duration(retryAfter) * time.Second)
 		task.Status = "flood_wait"
 		task.RetryAt = &retryAt
 		if err := a.updateBroadcastTask(&task); err != nil {
 			log.Printf("Could not persist broadcast FloodWait checkpoint for owner %d: %v", task.OwnerID, err)
+			return err
 		}
+		return nil
 	})
 
 	if task.Status == "flood_wait" {
