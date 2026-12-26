@@ -119,3 +119,51 @@ func TestStartButtonControlsUseInternalSmallCaps(t *testing.T) {
 		}
 	}
 }
+
+func TestStartConfigKeyboardKeepsOnlyValidExternalButtons(t *testing.T) {
+	disabled := false
+	cfg := StartConfig{
+		AboutEnabled: &disabled,
+		Button1Text:  "Visit Website",
+		Button1URL:   "https://example.com",
+		Button2Text:  "Invalid URL",
+		Button2URL:   "javascript:alert(1)",
+		Button3Text:  "Open Docs",
+		Button3URL:   "https://docs.example.com",
+	}
+	keyboard := startConfigKeyboard(cfg)
+	if len(keyboard.InlineKeyboard) != 1 || len(keyboard.InlineKeyboard[0]) != 2 {
+		t.Fatalf("expected only two valid external buttons, got %#v", keyboard.InlineKeyboard)
+	}
+	if keyboard.InlineKeyboard[0][0].Text != "Visit Website" || keyboard.InlineKeyboard[0][0].URL != "https://example.com" {
+		t.Errorf("first external button was changed: %#v", keyboard.InlineKeyboard[0][0])
+	}
+	if keyboard.InlineKeyboard[0][1].Text != "Open Docs" || keyboard.InlineKeyboard[0][1].URL != "https://docs.example.com" {
+		t.Errorf("third external button was changed: %#v", keyboard.InlineKeyboard[0][1])
+	}
+}
+
+func TestPickerPanelKeyboardAlwaysHasFixedBackTarget(t *testing.T) {
+	keyboard := pickerPanelKeyboard("")
+	if len(keyboard.InlineKeyboard) != 1 || len(keyboard.InlineKeyboard[0]) != 1 {
+		t.Fatalf("picker panel should contain exactly one Back button: %#v", keyboard)
+	}
+	back := keyboard.InlineKeyboard[0][0]
+	if back.CallbackData != "home" {
+		t.Fatalf("empty parent should use the fixed home fallback, got %q", back.CallbackData)
+	}
+	if !strings.HasPrefix(back.Text, "❮❮ ") {
+		t.Fatalf("Back prefix missing from %q", back.Text)
+	}
+}
+
+func TestStartSettingsKeyboardBackUsesProvidedParent(t *testing.T) {
+	keyboard := startSettingsKeyboard("allsettings:home")
+	last := keyboard.InlineKeyboard[len(keyboard.InlineKeyboard)-1]
+	if len(last) != 1 || last[0].CallbackData != "allsettings:home" {
+		t.Fatalf("Back must target the exact provided parent: %#v", last)
+	}
+	if !strings.HasPrefix(last[0].Text, "❮❮ ") {
+		t.Fatalf("Back prefix missing from %q", last[0].Text)
+	}
+}
