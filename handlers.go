@@ -1702,30 +1702,38 @@ func (a *App) handleHomePageNav(ctx context.Context, call *CallbackQuery, pageSt
 }
 
 func pickerReplyKeyboard() *ReplyKeyboardMarkup {
+	userRights := &ChatAdministratorRights{
+		CanManageChat: true,
+		CanInviteUsers: true,
+	}
+	botRights := &ChatAdministratorRights{
+		CanInviteUsers: true,
+	}
 	return &ReplyKeyboardMarkup{
-		Keyboard: [][]KeyboardButton{
+		Keyboard: [][]KeyboardButton{{
 			{
-				{
-					Text: smallCapsLabel("Channel"),
-					RequestChat: &KeyboardButtonRequestChat{
-						RequestID:       randomRequestID(),
-						ChatIsChannel:   true,
-						RequestTitle:    true,
-						RequestUsername: true,
-					},
-				},
-				{
-					Text: smallCapsLabel("Group"),
-					RequestChat: &KeyboardButtonRequestChat{
-						RequestID:       randomRequestID(),
-						ChatIsChannel:   false,
-						RequestTitle:    true,
-						RequestUsername: true,
-					},
+				Text: "Cʜᴀɴɴᴇʟ",
+				RequestChat: &KeyboardButtonRequestChat{
+					RequestID:               randomRequestID(),
+					ChatIsChannel:           true,
+					UserAdministratorRights: userRights,
+					BotAdministratorRights:  botRights,
+					RequestTitle:            true,
+					RequestUsername:         true,
 				},
 			},
-			{{Text: "❮❮ " + smallCapsLabel("Back")}},
-		},
+			{
+				Text: "Gʀᴏᴜᴘ",
+				RequestChat: &KeyboardButtonRequestChat{
+					RequestID:               randomRequestID(),
+					ChatIsChannel:           false,
+					UserAdministratorRights: userRights,
+					BotAdministratorRights:  botRights,
+					RequestTitle:            true,
+					RequestUsername:         true,
+				},
+			},
+		}},
 		ResizeKeyboard:  true,
 		OneTimeKeyboard: true,
 	}
@@ -1738,21 +1746,28 @@ func (a *App) handleAddMenu(ctx context.Context, call *CallbackQuery) {
 			log.Printf("Add-chat callback answer failed: %v", err)
 		}
 	}
-	a.editPanel(ctx, call.Message, "<b>ADD CHAT</b>\n\n<i>Tap Channel or Group to open Telegram's chat picker directly.</i>", nil)
+	homeState := a.Store.FindUIState(ctx, fmt.Sprintf("home:%d", call.Message.Chat.ID))
+	homePage := 0
+	backCallback := "home"
+	if homeState != nil {
+		homePage = homeState.Page
+		if homeState.BackCallback != "" {
+			backCallback = homeState.BackCallback
+		}
+	}
+	a.editPanel(
+		ctx,
+		call.Message,
+		"<b><u>ADD CHAT</u></b>\n\n<i>Select the destination channel or group for this operation.</i>",
+		pickerPanelKeyboard(backCallback),
+	)
 	prompt, err := a.Bot.SendMessage(ctx, SendMessageParams{
 		ChatID:      call.Message.Chat.ID,
-		Text:        "<i>Select a chat:</i>",
+		Text:        "<i>Select a option below.👇</i>",
 		ReplyMarkup: pickerReplyKeyboard(),
 	})
 	if err != nil {
 		return
-	}
-	homeState := a.Store.FindUIState(ctx, fmt.Sprintf("home:%d", call.Message.Chat.ID))
-	homePage := 0
-	backCallback := ""
-	if homeState != nil {
-		homePage = homeState.Page
-		backCallback = homeState.BackCallback
 	}
 	a.Store.UpsertUIState(ctx, fmt.Sprintf("picker:%d", call.From.ID), bson.M{
 		"prompt_message_id": prompt.MessageID,
@@ -1769,10 +1784,16 @@ func (a *App) handleReplaceMenu(ctx context.Context, call *CallbackQuery, code s
 		return
 	}
 	_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "", false)
-	a.editPanel(ctx, call.Message, "<b>REPLACE CHAT</b>\n\n<i>Choose Channel or Group to select the new chat. The existing deep link will remain unchanged.</i>", nil)
+	backCallback := "chat:" + code
+	a.editPanel(
+		ctx,
+		call.Message,
+		"<b><u>REPLACE CHAT</u></b>\n\n<i>Select the replacement channel or group. The existing deeplink will remain unchanged.</i>",
+		pickerPanelKeyboard(backCallback),
+	)
 	prompt, err := a.Bot.SendMessage(ctx, SendMessageParams{
 		ChatID:      call.Message.Chat.ID,
-		Text:        "<i>Select the replacement chat:</i>",
+		Text:        "<i>Select a option below.👇</i>",
 		ReplyMarkup: pickerReplyKeyboard(),
 	})
 	if err != nil {
@@ -1780,10 +1801,8 @@ func (a *App) handleReplaceMenu(ctx context.Context, call *CallbackQuery, code s
 	}
 	homeState := a.Store.FindUIState(ctx, fmt.Sprintf("home:%d", call.Message.Chat.ID))
 	homePage := 0
-	backCallback := ""
 	if homeState != nil {
 		homePage = homeState.Page
-		backCallback = homeState.BackCallback
 	}
 	a.Store.UpsertUIState(ctx, fmt.Sprintf("picker:%d", call.From.ID), bson.M{
 		"action":            "replace",
@@ -1796,16 +1815,64 @@ func (a *App) handleReplaceMenu(ctx context.Context, call *CallbackQuery, code s
 	})
 }
 
+func (a *App) closeReplyKeyboard(ctx context.Context, chatID int64) {
+	msg, err := a.Bot.SendMessage(ctx, SendMessageParams{
+		ChatID:      chatID,
+		Text:        "\u2063",
+		ReplyMarkup: &ReplyKeyboardRemove{RemoveKeyboard: true},
+	})
+	if err != nil {
+		// Telegram clients require a non-empty message to deliver keyboard
+		// removal. Fall back to the documented visible placeholder, then clean it.
+		msg, err = a.Bot.SendMessage(ctx, SendMessageParams{
+			ChatID:      chatID,
+			Text:        "...",
+			ReplyMarkup: &ReplyKeyboardRemove{RemoveKeyboard: true},
+		})
+	}
+	if err == nil && msg != nil {
+		_ = a.Bot.DeleteMessage(ctx, chatID, msg.MessageID)
+	}
+}
+
+func (a *App) closePickerSession(ctx context.Context, ownerID int64) {
+	key := fmt.Sprintf("picker:%d", ownerID)
+	state := a.Store.FindUIState(ctx, key)
+	if state == nil {
+		return
+	}
+	a.Store.DeleteUIState(ctx, key)
+	if state.PromptMessageID != 0 && state.PanelChatID != 0 {
+		_ = a.Bot.DeleteMessage(ctx, state.PanelChatID, state.PromptMessageID)
+	}
+	if state.PanelChatID != 0 {
+		a.closeReplyKeyboard(ctx, state.PanelChatID)
+	}
+}
+
 func (a *App) restorePickerPanel(ctx context.Context, state *UIStateDoc, notice string, copyLink string) {
+	if state == nil {
+		return
+	}
 	if state.PromptMessageID != 0 {
 		_ = a.Bot.DeleteMessage(ctx, state.PanelChatID, state.PromptMessageID)
 	}
+	a.closeReplyKeyboard(ctx, state.PanelChatID)
+
 	var restoreBody string
 	var restoreMarkup *InlineKeyboardMarkup
-	if state.BackCallback == "allsettings:chatsroot" {
+	switch {
+	case strings.HasPrefix(state.BackCallback, "chat:"):
+		code := strings.TrimPrefix(state.BackCallback, "chat:")
+		if item, ok := a.Store.GetChatByCodeCached(code); ok {
+			deepLink := fmt.Sprintf("https://t.me/%s?start=%s", a.Bot.Me.Username, code)
+			restoreBody = chatDetailBody(item, deepLink)
+			restoreMarkup = detailKeyboard(code)
+		}
+	case state.BackCallback == "allsettings:chatsroot":
 		restoreBody = chatsRootBody()
 		restoreMarkup = chatsRootKeyboard()
-	} else {
+	default:
 		restoreBody = homeText()
 		restoreMarkup = mainKeyboard(
 			a.Store.GetActiveChatsCached(),
@@ -1815,39 +1882,38 @@ func (a *App) restorePickerPanel(ctx context.Context, state *UIStateDoc, notice 
 		)
 	}
 	if err := a.Bot.EditMessageText(ctx, EditMessageTextParams{
-		ChatID:      state.PanelChatID,
-		MessageID:   state.PanelMessageID,
-		Text:        restoreBody,
-		ReplyMarkup: restoreMarkup,
+		ChatID:             state.PanelChatID,
+		MessageID:          state.PanelMessageID,
+		Text:               restoreBody,
+		ReplyMarkup:        restoreMarkup,
+		LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
 	}); err != nil && !isMessageNotModified(err) {
-		log.Printf("Could not restore Added Chats panel after chat selection: %v", err)
+		log.Printf("Could not restore parent panel after chat selection: %v", err)
 	}
 
 	if copyLink != "" {
+		successText := "<i>✨ Chat added successfully. Your unique deeplink is below.</i>"
+		if state.Action == "replace" {
+			successText = "<i>✨ Destination updated successfully. The existing deeplink remains unchanged.</i>"
+		}
+		_, _ = a.Bot.SendMessage(ctx, SendMessageParams{
+			ChatID: state.PanelChatID,
+			Text:   successText,
+		})
 		_, _ = a.Bot.SendMessage(ctx, SendMessageParams{
 			ChatID:             state.PanelChatID,
 			Text:               copyLink,
 			LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
 			ReplyMarkup: &InlineKeyboardMarkup{
-				InlineKeyboard: [][]InlineKeyboardButton{
-					{{
-						Text:     smallCapsLabel("Copy"),
-						CopyText: &CopyTextButton{Text: copyLink},
-					}},
-				},
+				InlineKeyboard: [][]InlineKeyboardButton{{
+					{Text: smallCapsLabel("Copy"), CopyText: &CopyTextButton{Text: copyLink}},
+				}},
 			},
 		})
 	} else if notice != "" {
 		_, _ = a.Bot.SendMessage(ctx, SendMessageParams{
-			ChatID:      state.PanelChatID,
-			Text:        notice,
-			ReplyMarkup: &ReplyKeyboardRemove{RemoveKeyboard: true},
-		})
-	} else {
-		_, _ = a.Bot.SendMessage(ctx, SendMessageParams{
-			ChatID:      state.PanelChatID,
-			Text:        "<i>Selection closed.</i>",
-			ReplyMarkup: &ReplyKeyboardRemove{RemoveKeyboard: true},
+			ChatID: state.PanelChatID,
+			Text:   "<i>" + notice + "</i>",
 		})
 	}
 }
