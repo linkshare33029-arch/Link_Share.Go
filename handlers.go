@@ -2706,11 +2706,15 @@ func (a *App) handleOwnerInput(ctx context.Context, msg *Message) {
 		}
 	} else {
 		body := "<b><u>LINKS POST</u></b>\n\n<i>✨ Links Post settings updated successfully.</i>"
+		backCallback := ""
+		if settingsState := a.Store.FindUIState(ctx, fmt.Sprintf("settings:%d", pending.PanelChatID)); settingsState != nil && settingsState.SettingsRoot {
+			backCallback = "allsettings:home"
+		}
 		err := a.Bot.EditMessageText(ctx, EditMessageTextParams{
 			ChatID:             pending.PanelChatID,
 			MessageID:          pending.PanelMessageID,
 			Text:               body,
-			ReplyMarkup:        settingsKeyboard(""),
+			ReplyMarkup:        settingsKeyboard(backCallback),
 			LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
 		})
 		panelUpdated = err == nil || isMessageNotModified(err)
