@@ -112,6 +112,9 @@ func chatPickerTarget(msg *Message) (chatID int64, username string, err error) {
 		if len(parts) == 0 || parts[0] == "" {
 			return 0, "", fmt.Errorf("Telegram link does not identify a chat")
 		}
+		if parsed.User != nil {
+			return 0, "", fmt.Errorf("Telegram links must not contain credentials")
+		}
 		if parts[0] == "c" {
 			if len(parts) < 2 {
 				return 0, "", fmt.Errorf("private channel link is missing its chat ID")
@@ -122,8 +125,13 @@ func chatPickerTarget(msg *Message) (chatID int64, username string, err error) {
 		if parts[0] == "joinchat" || strings.HasPrefix(parts[0], "+") {
 			return 0, "", fmt.Errorf("private invite links cannot be resolved by chat ID; add the bot to the chat and use its chat ID")
 		}
-		if strings.HasPrefix(parts[0], "+") {
-			return 0, "", fmt.Errorf("private invite links cannot be used as a destination")
+		// Telegram's public preview URLs use /s/<username>/<message_id>.
+		// Resolve the channel username rather than treating "s" as the chat.
+		if parts[0] == "s" {
+			if len(parts) < 2 || parts[1] == "" {
+				return 0, "", fmt.Errorf("public preview link is missing its chat username")
+			}
+			parts = parts[1:]
 		}
 		return 0, "@" + parts[0], nil
 	}
