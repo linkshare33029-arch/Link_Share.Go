@@ -800,15 +800,19 @@ func (a *App) snapshotOwnerUI(ctx context.Context, chatID, ownerID int64) *owner
 		fmt.Sprintf("prompt:%d", ownerID),
 	}
 	cleanup := &ownerUICleanup{States: make(map[string]*UIStateDoc, len(keys))}
+	saved := make([]*UIStateDoc, len(keys))
 	var wg sync.WaitGroup
-	for _, key := range keys {
+	for i, key := range keys {
 		wg.Add(1)
-		go func(key string) {
+		go func(i int, key string) {
 			defer wg.Done()
-			cleanup.States[key] = a.Store.FindUIState(ctx, key)
-		}(key)
+			saved[i] = a.Store.FindUIState(ctx, key)
+		}(i, key)
 	}
 	wg.Wait()
+	for i, key := range keys {
+		cleanup.States[key] = saved[i]
+	}
 
 	seenPanels := make(map[ownerMessageRef]bool)
 	seenPrompts := make(map[ownerMessageRef]bool)
