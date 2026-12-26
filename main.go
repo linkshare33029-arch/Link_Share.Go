@@ -131,6 +131,7 @@ func main() {
 		{Command: "broadcast", Description: "Broadcast a message to all users"},
 		{Command: "pbroadcast", Description: "Broadcast and pin a message for all users"},
 		{Command: "commands", Description: "Show Owner Commands"},
+		{Command: "cancel", Description: "Cancel the active broadcast task"},
 	}
 	for ownerID := range ownerIDs {
 		_ = bot.SetMyCommands(startupCtx, ownerCommands, BotCommandScopeChat{
