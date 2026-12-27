@@ -575,16 +575,49 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 
 	if sendErr != nil {
 		log.Printf("Link-post delivery failed for chat %d: %v", chatDoc.ChatID, sendErr)
-		_ = a.Bot.RevokeChatInviteLink(ctx, chatDoc.ChatID, invite.InviteLink)
 		for _, deliveredMessage := range delivered {
 			_ = a.Bot.DeleteMessage(ctx, msg.Chat.ID, deliveredMessage.MessageID)
 		}
-		go func(id primitive.ObjectID) {
-			<-insertResult
-			delCtx, delCancel := context.WithTimeout(a.RootCtx, 10*time.Second)
-			defer delCancel()
-			_, _ = a.Store.Issued.DeleteOne(delCtx, bson.M{"_id": id})
-		}(record.ID)
+
+		// Keep every created invite under expiry management even when delivery
+		// fails. Never discard its checkpoint merely because an immediate
+		// revoke request failed or the initial MongoDB write had an ambiguous
+		// outcome.
+		insertErr := <-insertResult
+		if insertErr != nil {
+			log.Printf("Initial invite checkpoint failed for chat %d: %v; retrying idempotently", chatDoc.ChatID, insertErr)
+			persistCtx, persistCancel := context.WithTimeout(a.RootCtx, 10*time.Second)
+			_, persistErr := a.Store.Issued.ReplaceOne(
+				persistCtx,
+				bson.M{"_id": record.ID},
+				record,
+				options.Replace().SetUpsert(true),
+			)
+			persistCancel()
+			if persistErr != nil {
+				log.Printf("Could not persist failed-delivery invite checkpoint for chat %d: %v", chatDoc.ChatID, persistErr)
+				revokeErr := a.Bot.RevokeChatInviteLink(ctx, chatDoc.ChatID, invite.InviteLink)
+				if revokeErr != nil && !inviteAlreadyInactive(revokeErr) {
+					log.Printf("CRITICAL: could not persist or revoke undelivered invite for chat %d (invite %s): %v", chatDoc.ChatID, invite.InviteLink, revokeErr)
+					if msg.From != nil && a.isOwner(msg.From.ID) {
+						_, _ = a.Bot.SendMessage(ctx, SendMessageParams{
+							ChatID: msg.Chat.ID,
+							Text: fmt.Sprintf(
+								"<i>⚠️ An undelivered invite could not be safely tracked or revoked.\n\nChat: %s\nInvite: <code>%s</code>\nError: <code>%s</code></i>",
+								html.EscapeString(chatTitle),
+								html.EscapeString(invite.InviteLink),
+							html.EscapeString(revokeErr.Error()),
+							),
+						})
+					}
+				}
+			} else {
+				a.scheduleExpiry(record)
+			}
+		} else {
+			a.scheduleExpiry(record)
+		}
+
 		errText := "<i>Something went wrong while creating your link. Please try again later.</i>"
 		if isBadRequest(sendErr) || isForbidden(sendErr) {
 			errText = "<i>I couldn't create or send the invite. Please check that I'm an administrator with permission to invite users in that chat.</i>"
