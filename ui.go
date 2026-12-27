@@ -12,7 +12,7 @@ import (
 const (
 	HomePageSize     = 20
 	CommandsPageSize = 6
-	DefaultStartText = "<b><u>WELCOME TO {bot_mention}</u></b>\n\n<i>✨ Choose an option below to explore the available communities and get a fresh invite link.</i>"
+	DefaultStartText = "<i>✨ Welcome to <b>{bot_mention}</b>!\n\nChoose an option below to explore the available communities and get a fresh invite link.</i>"
 )
 
 var htmlTagRe = regexp.MustCompile(`<[^>]*>`)
