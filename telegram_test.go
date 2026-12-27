@@ -26,7 +26,7 @@ func TestTelegramCallRetriesAfterExactFloodWait(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"ok":true,"result":{}}`))
+		_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":101,"invite_link":"https://t.me/+example"}}`))
 	}))
 	defer server.Close()
 
@@ -151,7 +151,7 @@ func TestBotAPIMethodWrappers(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"ok":true,"result":{}}`))
+		_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":101,"invite_link":"https://t.me/+example"}}`))
 	}))
 	defer server.Close()
 

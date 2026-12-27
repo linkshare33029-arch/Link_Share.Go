@@ -252,6 +252,9 @@ type BroadcastTaskDoc struct {
 }
 
 type Store struct {
+	postLoad  sync.Mutex
+	startLoad sync.Mutex
+
 	Client         *mongo.Client
 	DB             *mongo.Database
 	Chats          *mongo.Collection
@@ -309,10 +312,7 @@ func NewStore(ctx context.Context, uri, dbName string) (*Store, error) {
 }
 
 func (s *Store) init(ctx context.Context) error {
-	// Keep users collection to exactly one document {"_id": "all"} matching Python schema.
-	if _, err := s.Users.DeleteMany(ctx, bson.M{"_id": bson.M{"$ne": "all"}}); err != nil {
-		return fmt.Errorf("clean users collection: %w", err)
-	}
+	// Only manage the shared recipient document. Other data is never purged on startup.
 	_, err := s.Users.UpdateOne(
 		ctx,
 		bson.M{"_id": "all"},
@@ -547,6 +547,16 @@ func (s *Store) GetPostConfig(ctx context.Context) (PostConfig, error) {
 	}
 	s.cacheMu.RUnlock()
 
+	s.postLoad.Lock()
+	defer s.postLoad.Unlock()
+	s.cacheMu.RLock()
+	if s.postConfig != nil {
+		cfg := *s.postConfig
+		s.cacheMu.RUnlock()
+		return cfg, nil
+	}
+	s.cacheMu.RUnlock()
+
 	cfg := defaultPostConfig()
 	var doc PostConfig
 	err := s.Settings.FindOne(ctx, bson.M{"_id": "post"}).Decode(&doc)
@@ -574,12 +584,24 @@ func (s *Store) GetPostConfig(ctx context.Context) (PostConfig, error) {
 }
 
 func (s *Store) InvalidatePostConfig() {
+	s.postLoad.Lock()
+	defer s.postLoad.Unlock()
 	s.cacheMu.Lock()
 	s.postConfig = nil
 	s.cacheMu.Unlock()
 }
 
 func (s *Store) GetStartConfig(ctx context.Context) (StartConfig, error) {
+	s.cacheMu.RLock()
+	if s.startConfig != nil {
+		cfg := *s.startConfig
+		s.cacheMu.RUnlock()
+		return cfg, nil
+	}
+	s.cacheMu.RUnlock()
+
+	s.startLoad.Lock()
+	defer s.startLoad.Unlock()
 	s.cacheMu.RLock()
 	if s.startConfig != nil {
 		cfg := *s.startConfig
@@ -605,6 +627,8 @@ func (s *Store) GetStartConfig(ctx context.Context) (StartConfig, error) {
 }
 
 func (s *Store) InvalidateStartConfig() {
+	s.startLoad.Lock()
+	defer s.startLoad.Unlock()
 	s.cacheMu.Lock()
 	s.startConfig = nil
 	s.cacheMu.Unlock()
@@ -613,7 +637,7 @@ func (s *Store) InvalidateStartConfig() {
 func (s *Store) CleanupEmptyStartConfig(ctx context.Context) {
 	filter := bson.M{"_id": StartConfigID}
 	for _, key := range []string{
-		"text", "media_type", "media_file_id",
+		"text", "about_enabled", "media_type", "media_file_id",
 		"button1_text", "button1_url", "button2_text", "button2_url",
 		"button3_text", "button3_url", "button4_text", "button4_url",
 	} {

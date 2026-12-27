@@ -91,29 +91,72 @@ const (
 // A Telegram retry may arrive while the first request is still running.
 // Keep active IDs and a bounded ring of completed IDs without polling.
 type updateWindow struct {
-	mu     sync.Mutex
-	seen   map[int64]bool
-	recent [1024]int64
-	next   int
+	mu      sync.Mutex
+	seen    map[int64]bool
+	recent  [1024]int64
+	next    int
+	active  map[int64]int64
+	pending map[int64][]Update
+	waiting int
+	onAdmit func(Update)
 }
 
+func (u Update) actorID() int64 {
+	switch {
+	case u.CallbackQuery != nil && u.CallbackQuery.From != nil:
+		return u.CallbackQuery.From.ID
+	case u.Message != nil && u.Message.From != nil:
+		return u.Message.From.ID
+	case u.ChannelPost != nil && u.ChannelPost.Chat != nil:
+		return u.ChannelPost.Chat.ID
+	}
+	return 0
+}
+
+// Admit one work item per actor. A busy chat never ties up another worker
+// waiting on a lock, and its callbacks and replies retain admission order.
 func (w *updateWindow) enqueue(ctx context.Context, queue chan<- Update, update Update) bool {
 	w.mu.Lock()
-	defer w.mu.Unlock()
+	fresh := false
+	defer func() {
+		w.mu.Unlock()
+		if fresh && w.onAdmit != nil {
+			w.onAdmit(update)
+		}
+	}()
+	if ctx.Err() != nil {
+		return false
+	}
 	if w.seen[update.UpdateID] {
 		return true
 	}
-	if !tryEnqueueUpdate(ctx, queue, update) {
+	if len(queue)+w.waiting >= cap(queue) {
 		return false
 	}
 	if w.seen == nil {
 		w.seen = make(map[int64]bool)
+		w.active = make(map[int64]int64)
+		w.pending = make(map[int64][]Update)
+	}
+	actor := update.actorID()
+	if _, busy := w.pending[actor]; actor != 0 && busy {
+		w.pending[actor] = append(w.pending[actor], update)
+		w.waiting++
+	} else {
+		if !tryEnqueueUpdate(ctx, queue, update) {
+			return false
+		}
+		if actor != 0 {
+			w.pending[actor] = nil
+			w.active[update.UpdateID] = actor
+		}
 	}
 	w.seen[update.UpdateID] = true
+	fresh = true
 	return true
 }
 
-func (w *updateWindow) complete(id int64) {
+func (w *updateWindow) complete(id int64) (Update, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if old := w.recent[w.next]; old != 0 {
@@ -121,6 +164,18 @@ func (w *updateWindow) complete(id int64) {
 	}
 	w.recent[w.next] = id
 	w.next = (w.next + 1) % len(w.recent)
+	actor := w.active[id]
+	delete(w.active, id)
+	if backlog := w.pending[actor]; len(backlog) > 0 {
+		next := backlog[0]
+		backlog[0] = Update{}
+		w.pending[actor] = backlog[1:]
+		w.waiting--
+		w.active[next.UpdateID] = actor
+		return next, true
+	}
+	delete(w.pending, actor)
+	return Update{}, false
 }
 
 func tryEnqueueUpdate(ctx context.Context, queue chan<- Update, update Update) bool {
@@ -271,7 +326,7 @@ func main() {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"status":"ok","service":"Link-Share","database":"connected"}`))
 	}
-	mux.HandleFunc("/", healthHandler)
+	mux.HandleFunc("/{$}", healthHandler)
 	mux.HandleFunc("/health", healthHandler)
 
 	if publicURL == "" {
@@ -279,10 +334,16 @@ func main() {
 	}
 
 	updateQueue := make(chan Update, webhookQueueCapacity)
-	var updates updateWindow
+	updates := updateWindow{onAdmit: app.interruptOnCancel}
 	workersDone := startUpdateWorkers(rootCtx, updateQueue, webhookUpdateWorkers, func(update Update) {
-		defer updates.complete(update.UpdateID)
-		app.handleUpdate(update)
+		for {
+			app.handleUpdate(update)
+			next, ok := updates.complete(update.UpdateID)
+			if !ok || rootCtx.Err() != nil {
+				return
+			}
+			update = next
+		}
 	})
 
 	webhookPath := fmt.Sprintf("/telegram/webhook/%d", me.ID)

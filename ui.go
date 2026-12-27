@@ -6,7 +6,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-	"unicode/utf16"
+	"unicode/utf8"
 )
 
 const (
@@ -43,15 +43,31 @@ func smallCapsLabel(value string) string {
 }
 
 func truncateRunes(s string, max int) string {
-	runes := []rune(s)
-	if len(runes) <= max {
+	if max <= 0 {
+		return ""
+	}
+	if len(s) <= max {
 		return s
 	}
-	return string(runes[:max])
+	for i := range s {
+		if max == 0 {
+			return s[:i]
+		}
+		max--
+	}
+	return s
 }
 
 func telegramTextLength(value string) int {
-	return len(utf16.Encode([]rune(value)))
+	length := utf8.RuneCountInString(value)
+	if length != len(value) {
+		for _, r := range value {
+			if r > 0xffff {
+				length++
+			}
+		}
+	}
+	return length
 }
 
 func telegramHTMLLength(value string) int {
@@ -139,7 +155,11 @@ func startConfigKeyboard(cfg StartConfig) *InlineKeyboardMarkup {
 	return &InlineKeyboardMarkup{InlineKeyboard: rows}
 }
 
-func startSettingsKeyboard(backCallback string) *InlineKeyboardMarkup {
+func startSettingsKeyboard(backCallback string, cfg StartConfig) *InlineKeyboardMarkup {
+	aboutAction := "startcfg:about_enable"
+	if cfg.IsAboutEnabled() {
+		aboutAction = "startcfg:about_disable"
+	}
 	rows := [][]InlineKeyboardButton{
 		{
 			{Text: smallCapsLabel("Caption"), CallbackData: "startcfg:caption"},
@@ -147,7 +167,7 @@ func startSettingsKeyboard(backCallback string) *InlineKeyboardMarkup {
 		},
 		{
 			{Text: smallCapsLabel("Buttons"), CallbackData: "startcfg:buttons"},
-			{Text: smallCapsLabel("About"), CallbackData: "startcfg:about_toggle"},
+			{Text: smallCapsLabel("About"), CallbackData: aboutAction},
 		},
 	}
 	if backCallback != "" {
@@ -299,6 +319,20 @@ func isPickerBackCallback(state *UIStateDoc, callback string) bool {
 	}
 }
 
+// Render only the visible page under a read lock. No full catalogue copy
+// or network operation occurs while holding the lock.
+func (s *Store) chatKeyboard(page int, back string, add bool) *InlineKeyboardMarkup {
+	s.cacheMu.RLock()
+	defer s.cacheMu.RUnlock()
+	return mainKeyboard(s.chatsOrdered, page, back, add)
+}
+
+func (s *Store) chatPages() int {
+	s.cacheMu.RLock()
+	defer s.cacheMu.RUnlock()
+	return (len(s.chatsOrdered) + HomePageSize - 1) / HomePageSize
+}
+
 func mainKeyboard(items []ChatDoc, page int, backCallback string, showAdd bool) *InlineKeyboardMarkup {
 	totalPages := (len(items) + HomePageSize - 1) / HomePageSize
 	if totalPages < 1 {
@@ -317,20 +351,17 @@ func mainKeyboard(items []ChatDoc, page int, backCallback string, showAdd bool) 
 	}
 	visible := items[start:end]
 
-	rows := make([][]InlineKeyboardButton, 0)
-	var row []InlineKeyboardButton
-	for _, item := range visible {
-		row = append(row, InlineKeyboardButton{
+	rows := make([][]InlineKeyboardButton, 0, (len(visible)+1)/2+3)
+	buttons := make([]InlineKeyboardButton, len(visible))
+	for i, item := range visible {
+		buttons[i] = InlineKeyboardButton{
 			Text:         truncateRunes(item.Title, 64),
 			CallbackData: "chat:" + item.Code,
-		})
-		if len(row) == 2 {
-			rows = append(rows, row)
-			row = nil
 		}
 	}
-	if len(row) > 0 {
-		rows = append(rows, row)
+	for i := 0; i < len(buttons); i += 2 {
+		end := min(i+2, len(buttons))
+		rows = append(rows, buttons[i:end:end])
 	}
 	if totalPages > 1 {
 		var nav []InlineKeyboardButton

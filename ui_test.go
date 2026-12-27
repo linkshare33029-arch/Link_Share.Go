@@ -158,7 +158,7 @@ func TestPickerPanelKeyboardAlwaysHasFixedBackTarget(t *testing.T) {
 }
 
 func TestStartSettingsKeyboardBackUsesProvidedParent(t *testing.T) {
-	keyboard := startSettingsKeyboard("allsettings:home")
+	keyboard := startSettingsKeyboard("allsettings:home", StartConfig{})
 	last := keyboard.InlineKeyboard[len(keyboard.InlineKeyboard)-1]
 	if len(last) != 1 || last[0].CallbackData != "allsettings:home" {
 		t.Fatalf("Back must target the exact provided parent: %#v", last)

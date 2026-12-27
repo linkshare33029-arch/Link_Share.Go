@@ -247,7 +247,7 @@ func TestSendStartPageMediaAndTextBranches(t *testing.T) {
 				_ = json.NewDecoder(r.Body).Decode(&payload)
 				protected = append(protected, payload["protect_content"] == true)
 				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(`{"ok":true,"result":{}}`))
+				_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":101,"invite_link":"https://t.me/+example"}}`))
 			}))
 			defer server.Close()
 
@@ -280,7 +280,7 @@ func TestSendStartPageDisabledAndFallbackBehavior(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"ok":true,"result":{}}`))
+		_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":101,"invite_link":"https://t.me/+example"}}`))
 	}))
 	bot := &Bot{BaseURL: server.URL + "/", Client: server.Client()}
 	app := NewApp(context.Background(), bot, store, map[int64]bool{})
@@ -299,7 +299,7 @@ func TestSendStartPageDisabledAndFallbackBehavior(t *testing.T) {
 			_, _ = w.Write([]byte(`{"ok":false,"error_code":400,"description":"failed"}`))
 			return
 		}
-		_, _ = w.Write([]byte(`{"ok":true,"result":{}}`))
+		_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":101,"invite_link":"https://t.me/+example"}}`))
 	}))
 	defer fallbackServer.Close()
 	cfg := StartConfig{ID: StartConfigID, Text: "Welcome", MediaType: stringPtrForTest("photo"), MediaFileID: stringPtrForTest("bad-file")}
@@ -319,7 +319,7 @@ func TestHandleStartInvalidDeepLinkSendsSafeError(t *testing.T) {
 			_ = json.NewDecoder(r.Body).Decode(&payload)
 			responseText, _ = payload["text"].(string)
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"ok":true,"result":{}}`))
+			_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":101,"invite_link":"https://t.me/+example"}}`))
 		}))
 		defer server.Close()
 
@@ -350,7 +350,7 @@ func TestHandleCallbackQueryKeepsPublicAboutAccessible(t *testing.T) {
 	defer server.Close()
 
 	bot := &Bot{BaseURL: server.URL + "/", Client: server.Client(), Me: &User{FirstName: "Bot", Username: "example_bot"}}
-	app := NewApp(context.Background(), bot, &Store{}, map[int64]bool{99: true})
+	app := NewApp(context.Background(), bot, &Store{startConfig: &StartConfig{}}, map[int64]bool{99: true})
 	call := &CallbackQuery{
 		ID:   "about-callback",
 		From: &User{ID: 77},

@@ -31,6 +31,7 @@ type App struct {
 	expiryContexts map[string]context.Context
 	pickerLocks    sync.Map
 	ownerLocks     sync.Map
+	ownerPanels    sync.Map
 
 	broadcastMu       sync.Mutex
 	broadcastCancels  map[int64]context.CancelFunc
@@ -97,36 +98,32 @@ func randomDeepCode(length int) (string, error) {
 	if length < 3 {
 		return "", fmt.Errorf("deeplink code length must be at least 3")
 	}
-	const (
-		lowercase = "abcdefghijklmnopqrstuvwxyz"
-		uppercase = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-		digits    = "0123456789"
-		alphabet  = uppercase + lowercase + digits
-	)
-	out := make([]byte, 0, length)
-	for _, chars := range []string{lowercase, uppercase, digits} {
-		n, err := rand.Int(rand.Reader, big.NewInt(int64(len(chars))))
-		if err != nil {
-			return "", fmt.Errorf("generate secure deeplink code: %w", err)
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+	var pool [64]byte
+	pos := len(pool)
+	out := make([]byte, length)
+	for {
+		mask := 0
+		for i := 0; i < length; {
+			if pos == len(pool) {
+				if _, err := rand.Read(pool[:]); err != nil {
+					return "", fmt.Errorf("generate secure deeplink code: %w", err)
+				}
+				pos = 0
+			}
+			index := int(pool[pos] & 63)
+			pos++
+			if index >= len(alphabet) {
+				continue
+			}
+			out[i] = alphabet[index]
+			mask |= 1 << (index / 26)
+			i++
 		}
-		out = append(out, chars[n.Int64()])
-	}
-	for len(out) < length {
-		n, err := rand.Int(rand.Reader, big.NewInt(int64(len(alphabet))))
-		if err != nil {
-			return "", fmt.Errorf("generate secure deeplink code: %w", err)
+		if mask == 7 {
+			return string(out), nil
 		}
-		out = append(out, alphabet[n.Int64()])
 	}
-	for i := len(out) - 1; i > 0; i-- {
-		n, err := rand.Int(rand.Reader, big.NewInt(int64(i+1)))
-		if err != nil {
-			return "", fmt.Errorf("shuffle secure deeplink code: %w", err)
-		}
-		j := int(n.Int64())
-		out[i], out[j] = out[j], out[i]
-	}
-	return string(out), nil
 }
 
 func parseCommand(text string) (cmd string, arg string, ok bool) {
@@ -153,6 +150,24 @@ func (a *App) lockOwner(id int64) func() {
 	return lock.Unlock
 }
 
+func (a *App) interruptOnCancel(u Update) {
+	if u.Message == nil || !a.isOwner(u.actorID()) || !a.commandForMe(u.Message.Text) {
+		return
+	}
+	if cmd, _, ok := parseCommand(u.Message.Text); ok && cmd == "/cancel" {
+		a.interruptBroadcast(u.actorID())
+	}
+}
+
+func (a *App) commandForMe(text string) bool {
+	head := strings.TrimLeftFunc(text, unicode.IsSpace)
+	if end := strings.IndexFunc(head, unicode.IsSpace); end >= 0 {
+		head = head[:end]
+	}
+	_, target, addressed := strings.Cut(head, "@")
+	return !addressed || (a.Bot.Me != nil && strings.EqualFold(target, a.Bot.Me.Username))
+}
+
 func (a *App) handleUpdate(u Update) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -164,19 +179,9 @@ func (a *App) handleUpdate(u Update) {
 	defer cancel()
 
 	// Keep an owner's panel edits and state transitions in the same critical section.
-	var actor *User
-	if u.CallbackQuery != nil {
-		actor = u.CallbackQuery.From
-	} else if u.Message != nil {
-		actor = u.Message.From
-	}
-	if actor != nil && a.isOwner(actor.ID) {
-		if u.Message != nil {
-			if cmd, _, ok := parseCommand(u.Message.Text); ok && cmd == "/cancel" {
-				a.interruptBroadcast(actor.ID)
-			}
-		}
-		defer a.lockOwner(actor.ID)()
+	if id := u.actorID(); a.isOwner(id) {
+		defer a.lockOwner(id)()
+		ctx = context.WithValue(ctx, panelTrackerKey{}, a.ownerTracker(id))
 	}
 
 	// Track private chat users with 0ms hot-path latency.
@@ -206,6 +211,9 @@ func (a *App) handleUpdate(u Update) {
 }
 
 func (a *App) handleMessage(ctx context.Context, msg *Message) {
+	if msg == nil || msg.Chat == nil {
+		return
+	}
 	if msg.NewChatTitle != "" {
 		a.updateChatTitleFromService(ctx, msg)
 		return
@@ -219,6 +227,9 @@ func (a *App) handleMessage(ctx context.Context, msg *Message) {
 		return
 	}
 	if cmd, arg, ok := parseCommand(msg.Text); ok {
+		if !a.commandForMe(msg.Text) {
+			return
+		}
 		switch cmd {
 		case "/start":
 			a.handleStart(ctx, msg, arg)
@@ -333,7 +344,7 @@ func (a *App) sendStartPage(ctx context.Context, msg *Message) bool {
 	if err != nil {
 		log.Printf("Failed to load start config: %v", err)
 	}
-	if !cfg.IsEnabled() {
+	if err != nil || !cfg.IsEnabled() {
 		response, sendErr := a.Bot.SendMessage(ctx, SendMessageParams{
 			ChatID:         msg.Chat.ID,
 			Text:           "<i>This page is currently unavailable.</i>",
@@ -1227,6 +1238,9 @@ func sameOwnerUIState(before, current *UIStateDoc) bool {
 
 func (a *App) finishOwnerCommandAfterResponse(ctx context.Context, msg *Message, cleanup *ownerUICleanup, keepPanel ownerMessageRef) {
 	if cleanup != nil {
+		if tracker, _ := ctx.Value(panelTrackerKey{}).(*panelTracker); tracker != nil && (keepPanel.MessageID == 0 || tracker.messageID != keepPanel.MessageID) {
+			*tracker = panelTracker{chatID: msg.Chat.ID}
+		}
 		if cleanup.HasPicker {
 			a.closeReplyKeyboard(ctx, msg.Chat.ID)
 		}
@@ -1294,7 +1308,7 @@ func (a *App) showStartSettings(ctx context.Context, msg *Message, backCallback 
 		return false
 	}
 	cfg, _ := a.Store.GetStartConfig(ctx)
-	if !a.editPanel(ctx, msg, startSettingsBody(cfg), startSettingsKeyboard(backCallback)) {
+	if !a.editPanel(ctx, msg, startSettingsBody(cfg), startSettingsKeyboard(backCallback, cfg)) {
 		return false
 	}
 	a.Store.UpsertUIState(ctx, fmt.Sprintf("settings:%d", msg.Chat.ID), bson.M{
@@ -1321,7 +1335,6 @@ func (a *App) renderHome(ctx context.Context, msg *Message, editExisting bool) b
 	if msg == nil || msg.Chat == nil {
 		return false
 	}
-	items := a.Store.GetActiveChatsCached()
 	body := homeText()
 	homeKey := fmt.Sprintf("home:%d", msg.Chat.ID)
 	panel := a.Store.FindUIState(ctx, homeKey)
@@ -1333,7 +1346,7 @@ func (a *App) renderHome(ctx context.Context, msg *Message, editExisting bool) b
 		backCallback = panel.BackCallback
 		savedID = panel.MessageID
 	}
-	markup := mainKeyboard(items, page, backCallback, shouldShowAddChatButton(backCallback))
+	markup := a.Store.chatKeyboard(page, backCallback, shouldShowAddChatButton(backCallback))
 	targetID := savedID
 	if editExisting {
 		targetID = msg.MessageID
@@ -1367,7 +1380,6 @@ func (a *App) renderHome(ctx context.Context, msg *Message, editExisting bool) b
 }
 
 func (a *App) refreshHomePanels(ctx context.Context) {
-	items := a.Store.GetActiveChatsCached()
 	cur, err := a.Store.UIState.Find(ctx, bson.M{"_id": bson.M{"$regex": "^home:"}})
 	if err != nil {
 		return
@@ -1389,7 +1401,7 @@ func (a *App) refreshHomePanels(ctx context.Context) {
 		if !shouldRefreshHomePanel(panel.Action) {
 			continue
 		}
-		markup := mainKeyboard(items, panel.Page, panel.BackCallback, shouldShowAddChatButton(panel.BackCallback))
+		markup := a.Store.chatKeyboard(panel.Page, panel.BackCallback, shouldShowAddChatButton(panel.BackCallback))
 		if err := a.Bot.EditMessageText(ctx, EditMessageTextParams{
 			ChatID:      chatID,
 			MessageID:   panel.MessageID,
@@ -1485,7 +1497,7 @@ func (a *App) handleSetStartCommand(ctx context.Context, msg *Message) {
 	sent, err := a.Bot.SendMessage(ctx, SendMessageParams{
 		ChatID:             chatID,
 		Text:               startSettingsBody(cfg),
-		ReplyMarkup:        startSettingsKeyboard("allsettings:home"),
+		ReplyMarkup:        startSettingsKeyboard("allsettings:home", cfg),
 		LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
 	})
 	if err != nil {
@@ -1508,7 +1520,7 @@ func (a *App) handleUnknownOwnerCommand(ctx context.Context, msg *Message) {
 	sent, err := a.Bot.SendMessage(ctx, SendMessageParams{
 		ChatID:             chatID,
 		Text:               homeText(),
-		ReplyMarkup:        mainKeyboard(a.Store.GetActiveChatsCached(), 0, "", true),
+		ReplyMarkup:        a.Store.chatKeyboard(0, "", true),
 		LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
 	})
 	if err != nil {
@@ -1532,6 +1544,11 @@ func (a *App) handleCallbackQuery(ctx context.Context, call *CallbackQuery) {
 
 	// Public Start callbacks
 	if data == "start:about" {
+		cfg, err := a.Store.GetStartConfig(ctx)
+		if err != nil || !cfg.IsEnabled() || !cfg.IsAboutEnabled() {
+			_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "About is currently unavailable.", true)
+			return
+		}
 		a.handleStartAbout(ctx, call)
 		return
 	}
@@ -1543,6 +1560,10 @@ func (a *App) handleCallbackQuery(ctx context.Context, call *CallbackQuery) {
 	// All remaining callbacks are owner-only.
 	if !a.isOwner(call.From.ID) {
 		_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "Not allowed", true)
+		return
+	}
+	if !a.currentOwnerButton(ctx, call) {
+		_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "This page has changed. Use the latest menu.", false)
 		return
 	}
 	var pickerState *UIStateDoc
@@ -1638,7 +1659,11 @@ func (a *App) handleStartAbout(ctx context.Context, call *CallbackQuery) {
 }
 
 func (a *App) handleStartBack(ctx context.Context, call *CallbackQuery) {
-	cfg, _ := a.Store.GetStartConfig(ctx)
+	cfg, err := a.Store.GetStartConfig(ctx)
+	if err != nil || !cfg.IsEnabled() {
+		_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "The Start page is currently unavailable.", true)
+		return
+	}
 	body, entities, length := startContent(cfg, a.Bot.Me, call.From)
 	markup := startConfigKeyboard(cfg)
 	isMedia := len(call.Message.Photo) > 0 || call.Message.Animation != nil || call.Message.Document != nil
@@ -1697,13 +1722,12 @@ func (a *App) handleAllSettingsNav(ctx context.Context, call *CallbackQuery, act
 			})
 		}
 	case "addedchats":
-		items := a.Store.GetActiveChatsCached()
 		homeState := a.Store.FindUIState(ctx, fmt.Sprintf("home:%d", chatID))
 		page := 0
 		if homeState != nil {
 			page = homeState.Page
 		}
-		updated = a.editPanel(ctx, call.Message, homeText(), mainKeyboard(items, page, "allsettings:chats", false))
+		updated = a.editPanel(ctx, call.Message, homeText(), a.Store.chatKeyboard(page, "allsettings:chats", false))
 		if updated {
 			a.Store.UpsertUIState(ctx, fmt.Sprintf("home:%d", chatID), bson.M{
 				"message_id":    call.Message.MessageID,
@@ -1764,7 +1788,7 @@ func (a *App) handleStartCfgCallback(ctx context.Context, call *CallbackQuery, a
 			case pending.Action == "start_media":
 				body, markup = "<b><u>Mᴇᴅɪᴀ</u></b>\n\n<i>Choose a photo or GIF to display with the Start message.</i>", startSubmenuKeyboard("media", cfg)
 			default:
-				body, markup = startSettingsBody(cfg), startSettingsKeyboard(backCallback)
+				body, markup = startSettingsBody(cfg), startSettingsKeyboard(backCallback, cfg)
 			}
 			err := a.Bot.EditMessageText(ctx, EditMessageTextParams{
 				ChatID:             pending.PanelChatID,
@@ -1782,14 +1806,14 @@ func (a *App) handleStartCfgCallback(ctx context.Context, call *CallbackQuery, a
 
 	if action == "home" || action == "close" {
 		_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "", false)
-		if a.editPanel(ctx, call.Message, startSettingsBody(cfg), startSettingsKeyboard(backCallback)) {
+		if a.editPanel(ctx, call.Message, startSettingsBody(cfg), startSettingsKeyboard(backCallback, cfg)) {
 			a.clearOwnerPrompt(ctx, call.From.ID)
 		}
 		return
 	}
 
-	if action == "about_toggle" {
-		enabled := !cfg.IsAboutEnabled()
+	if action == "about_toggle" || action == "about_enable" || action == "about_disable" {
+		enabled := action == "about_enable" || (action == "about_toggle" && !cfg.IsAboutEnabled())
 		var updateErr error
 		if enabled {
 			_, updateErr = a.Store.Settings.UpdateOne(ctx, bson.M{"_id": StartConfigID}, bson.M{"$unset": bson.M{"about_enabled": ""}})
@@ -1808,11 +1832,11 @@ func (a *App) handleStartCfgCallback(ctx context.Context, call *CallbackQuery, a
 		}
 		cfg, _ = a.Store.GetStartConfig(ctx)
 		if enabled {
-			_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "About enabled", false)
+			_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "✨ About enabled", false)
 		} else {
-			_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "About disabled", false)
+			_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "✨ About disabled", false)
 		}
-		if a.editPanel(ctx, call.Message, startSettingsBody(cfg), startSettingsKeyboard(backCallback)) {
+		if a.editPanel(ctx, call.Message, startSettingsBody(cfg), startSettingsKeyboard(backCallback, cfg)) {
 			a.clearOwnerPrompt(ctx, call.From.ID)
 		}
 		return
@@ -1926,7 +1950,7 @@ func (a *App) handleStartCfgCallback(ctx context.Context, call *CallbackQuery, a
 			}
 			a.Store.InvalidateStartConfig()
 			cfg, _ = a.Store.GetStartConfig(ctx)
-			_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, fmt.Sprintf("Button %d disabled", idx), false)
+			_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, fmt.Sprintf("✨ Button %d disabled", idx), false)
 			if a.editPanel(ctx, call.Message, startButtonsBody(cfg), startButtonsKeyboard(cfg)) {
 				a.clearOwnerPrompt(ctx, call.From.ID)
 			}
@@ -1952,8 +1976,7 @@ func (a *App) handleHomePageNav(ctx context.Context, call *CallbackQuery, pageSt
 	if page < 0 {
 		page = 0
 	}
-	items := a.Store.GetActiveChatsCached()
-	totalPages := (len(items) + HomePageSize - 1) / HomePageSize
+	totalPages := a.Store.chatPages()
 	if totalPages < 1 {
 		totalPages = 1
 	}
@@ -1972,7 +1995,7 @@ func (a *App) handleHomePageNav(ctx context.Context, call *CallbackQuery, pageSt
 	if backCallback == "" && settingsState != nil && settingsState.SettingsRoot {
 		backCallback = "allsettings:home"
 	}
-	if a.editPanel(ctx, call.Message, homeText(), mainKeyboard(items, page, backCallback, shouldShowAddChatButton(backCallback))) {
+	if a.editPanel(ctx, call.Message, homeText(), a.Store.chatKeyboard(page, backCallback, shouldShowAddChatButton(backCallback))) {
 		stateUpdate := bson.M{
 			"message_id":    call.Message.MessageID,
 			"page":          page,
@@ -2214,8 +2237,7 @@ func (a *App) restorePickerPanel(ctx context.Context, ownerID int64, state *UISt
 		restoreMarkup = chatsRootKeyboard()
 	default:
 		restoreBody = homeText()
-		restoreMarkup = mainKeyboard(
-			a.Store.GetActiveChatsCached(),
+		restoreMarkup = a.Store.chatKeyboard(
 			state.HomePage,
 			state.BackCallback,
 			shouldShowAddChatButton(state.BackCallback),
@@ -2937,7 +2959,7 @@ func (a *App) handleOwnerInput(ctx context.Context, msg *Message) {
 			markup = startButtonsKeyboard(cfg)
 		default:
 			body = startSettingsBody(cfg)
-			markup = startSettingsKeyboard("")
+			markup = startSettingsKeyboard("", cfg)
 		}
 		err := a.Bot.EditMessageText(ctx, EditMessageTextParams{
 			ChatID:             pending.PanelChatID,

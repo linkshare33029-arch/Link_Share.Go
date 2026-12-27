@@ -9,6 +9,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -70,6 +72,9 @@ func NewBot(token string) *Bot {
 		Client: &http.Client{
 			Transport: transport,
 			Timeout:   30 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
 		},
 	}
 }
@@ -106,6 +111,26 @@ func (b *Bot) call(ctx context.Context, method string, payload any, out any) err
 	return b.callWithClient(ctx, b.Client, method, payload, out)
 }
 
+// net/http includes the complete request URL in transport errors. The path
+// contains the bot token and must never enter logs, prompts or checkpoints.
+func telegramTransportError(method string, err error) error {
+	var requestErr *url.Error
+	if errors.As(err, &requestErr) {
+		err = requestErr.Err
+	}
+	if errors.Is(err, context.Canceled) {
+		return context.Canceled
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return context.DeadlineExceeded
+	}
+	var networkErr net.Error
+	if errors.As(err, &networkErr) && networkErr.Timeout() {
+		return fmt.Errorf("telegram %s timed out", method)
+	}
+	return fmt.Errorf("telegram %s request failed", method)
+}
+
 func (b *Bot) callWithClient(ctx context.Context, client *http.Client, method string, payload any, out any) error {
 	var raw []byte
 	var err error
@@ -126,7 +151,7 @@ func (b *Bot) callWithClient(ctx context.Context, client *http.Client, method st
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.BaseURL+method, body)
 		if err != nil {
-			return err
+			return telegramTransportError(method, err)
 		}
 		if payload != nil {
 			req.Header.Set("Content-Type", "application/json")
@@ -134,7 +159,7 @@ func (b *Bot) callWithClient(ctx context.Context, client *http.Client, method st
 
 		resp, err := client.Do(req)
 		if err != nil {
-			return err
+			return telegramTransportError(method, err)
 		}
 		respBytes, readErr := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
@@ -143,7 +168,14 @@ func (b *Bot) callWithClient(ctx context.Context, client *http.Client, method st
 		}
 
 		var parsed apiResponse
-		if err := json.Unmarshal(respBytes, &parsed); err != nil {
+		decodeErr := json.Unmarshal(respBytes, &parsed)
+		if resp.StatusCode == http.StatusTooManyRequests && (parsed.Parameters == nil || parsed.Parameters.RetryAfter <= 0) {
+			if seconds, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && seconds > 0 {
+				parsed = apiResponse{ErrorCode: 429, Parameters: &ResponseParameters{RetryAfter: seconds}}
+				decodeErr = nil
+			}
+		}
+		if err := decodeErr; err != nil {
 			return fmt.Errorf("telegram %s decode error (status %d): %w", method, resp.StatusCode, err)
 		}
 		if !parsed.OK {
@@ -194,7 +226,10 @@ func (b *Bot) callWithClient(ctx context.Context, client *http.Client, method st
 			}
 			return apiErr
 		}
-		if out != nil && len(parsed.Result) > 0 {
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 || len(parsed.Result) == 0 || bytes.Equal(parsed.Result, []byte("null")) || bytes.Equal(parsed.Result, []byte("false")) {
+			return fmt.Errorf("telegram %s returned an unconfirmed result", method)
+		}
+		if out != nil {
 			if err := json.Unmarshal(parsed.Result, out); err != nil {
 				return fmt.Errorf("telegram %s result decode error: %w", method, err)
 			}
@@ -459,6 +494,10 @@ func (b *Bot) SendMessage(ctx context.Context, p SendMessageParams) (*Message, e
 	if err := b.call(ctx, "sendMessage", p, &msg); err != nil {
 		return nil, err
 	}
+	if msg.MessageID <= 0 {
+		return nil, fmt.Errorf("telegram did not confirm the sent message ID")
+	}
+	rememberPanel(ctx, p.ChatID, msg.MessageID, p.ReplyMarkup)
 	return &msg, nil
 }
 
@@ -482,6 +521,10 @@ func (b *Bot) SendPhoto(ctx context.Context, p SendMediaParams) (*Message, error
 	if err := b.call(ctx, "sendPhoto", p, &msg); err != nil {
 		return nil, err
 	}
+	if msg.MessageID <= 0 {
+		return nil, fmt.Errorf("telegram did not confirm the sent message ID")
+	}
+	rememberPanel(ctx, p.ChatID, msg.MessageID, p.ReplyMarkup)
 	return &msg, nil
 }
 
@@ -493,6 +536,10 @@ func (b *Bot) SendAnimation(ctx context.Context, p SendMediaParams) (*Message, e
 	if err := b.call(ctx, "sendAnimation", p, &msg); err != nil {
 		return nil, err
 	}
+	if msg.MessageID <= 0 {
+		return nil, fmt.Errorf("telegram did not confirm the sent message ID")
+	}
+	rememberPanel(ctx, p.ChatID, msg.MessageID, p.ReplyMarkup)
 	return &msg, nil
 }
 
@@ -510,7 +557,11 @@ func (b *Bot) EditMessageText(ctx context.Context, p EditMessageTextParams) erro
 	if p.ParseMode == "" && len(p.Entities) == 0 {
 		p.ParseMode = "HTML"
 	}
-	return b.call(ctx, "editMessageText", p, nil)
+	err := b.call(ctx, "editMessageText", p, nil)
+	if err == nil || isMessageNotModified(err) {
+		rememberPanel(ctx, p.ChatID, p.MessageID, p.ReplyMarkup)
+	}
+	return err
 }
 
 type EditMessageCaptionParams struct {
@@ -580,6 +631,9 @@ func (b *Bot) CreateChatInviteLink(ctx context.Context, p CreateInviteLinkParams
 	var link ChatInviteLink
 	if err := b.call(ctx, "createChatInviteLink", p, &link); err != nil {
 		return nil, err
+	}
+	if link.InviteLink == "" {
+		return nil, fmt.Errorf("telegram did not return an invite link")
 	}
 	return &link, nil
 }
