@@ -79,6 +79,7 @@ type ResponseParameters struct {
 }
 
 type floodWaitHandlerKey struct{}
+type beforeRetryKey struct{}
 
 func withFloodWaitHandler(ctx context.Context, handler func(method string, retryAfter int, receivedAt time.Time) error) context.Context {
 	if handler == nil {
@@ -110,6 +111,9 @@ func (b *Bot) callWithClient(ctx context.Context, client *http.Client, method st
 	}
 
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		var body io.Reader
 		if payload != nil {
 			body = bytes.NewReader(raw)
@@ -170,6 +174,14 @@ func (b *Bot) callWithClient(ctx context.Context, client *http.Client, method st
 						}
 						return ctx.Err()
 					case <-timer.C:
+					}
+				}
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if prepare, ok := ctx.Value(beforeRetryKey{}).(func() error); ok {
+					if err := prepare(); err != nil {
+						return fmt.Errorf("cannot checkpoint %s retry: %w", method, err)
 					}
 				}
 				continue
@@ -305,7 +317,29 @@ type InlineKeyboardButton struct {
 }
 
 type InlineKeyboardMarkup struct {
+	Original       []byte                   `json:"-" bson:"original,omitempty"`
 	InlineKeyboard [][]InlineKeyboardButton `json:"inline_keyboard"`
+}
+
+// Preserve Telegram fields outside the subset used by the bot's own buttons.
+// BSON persists Original with the broadcast for exact replay after a restart.
+func (m *InlineKeyboardMarkup) UnmarshalJSON(data []byte) error {
+	type wire InlineKeyboardMarkup
+	var parsed wire
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		return err
+	}
+	*m = InlineKeyboardMarkup(parsed)
+	m.Original = append([]byte(nil), data...)
+	return nil
+}
+
+func (m InlineKeyboardMarkup) MarshalJSON() ([]byte, error) {
+	if len(m.Original) != 0 {
+		return m.Original, nil
+	}
+	type wire InlineKeyboardMarkup
+	return json.Marshal(wire(m))
 }
 
 type KeyboardButtonRequestChat struct {
@@ -457,6 +491,7 @@ func (b *Bot) SendAnimation(ctx context.Context, p SendMediaParams) (*Message, e
 }
 
 type EditMessageTextParams struct {
+	Entities           []json.RawMessage     `json:"entities,omitempty"`
 	ChatID             int64                 `json:"chat_id"`
 	MessageID          int64                 `json:"message_id"`
 	Text               string                `json:"text"`
@@ -466,13 +501,14 @@ type EditMessageTextParams struct {
 }
 
 func (b *Bot) EditMessageText(ctx context.Context, p EditMessageTextParams) error {
-	if p.ParseMode == "" {
+	if p.ParseMode == "" && len(p.Entities) == 0 {
 		p.ParseMode = "HTML"
 	}
 	return b.call(ctx, "editMessageText", p, nil)
 }
 
 type EditMessageCaptionParams struct {
+	Entities    []json.RawMessage     `json:"caption_entities,omitempty"`
 	ChatID      int64                 `json:"chat_id"`
 	MessageID   int64                 `json:"message_id"`
 	Caption     string                `json:"caption"`
@@ -481,7 +517,7 @@ type EditMessageCaptionParams struct {
 }
 
 func (b *Bot) EditMessageCaption(ctx context.Context, p EditMessageCaptionParams) error {
-	if p.ParseMode == "" {
+	if p.ParseMode == "" && len(p.Entities) == 0 {
 		p.ParseMode = "HTML"
 	}
 	return b.call(ctx, "editMessageCaption", p, nil)

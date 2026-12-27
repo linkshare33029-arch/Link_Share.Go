@@ -223,8 +223,8 @@ func TestDefaultStartAndAboutPanelsUseRequiredFormatting(t *testing.T) {
 	}
 
 	about := renderAbout(bot)
-	if !strings.Contains(about, "<b><i>✨ ᴀʙᴏᴜᴛ ᴍᴇ</i></b>\n\n<i>") ||
-		!strings.Contains(about, "<b>✦ ɪɴғᴏʀᴍᴀᴛɪᴏɴ</b>\n<b>") {
+	if !strings.Contains(about, "<b><u>Aʙᴏᴜᴛ ᴍᴇ</u></b>\n\n<i>") ||
+		!strings.Contains(about, "<i><b>Information</b>\n<b>") {
 		t.Fatalf("About text is missing the required heading/body formatting: %s", about)
 	}
 	if strings.Contains(about, "<Bot>") {
@@ -376,17 +376,14 @@ func TestHomePanelRefreshAndRestoreStateRules(t *testing.T) {
 
 func TestPickerReplyKeyboardUsesRequiredChatRightsAndRequestIDs(t *testing.T) {
 	keyboard, channelRequestID, groupRequestID := pickerReplyKeyboard()
-	if keyboard == nil || len(keyboard.Keyboard) != 2 || len(keyboard.Keyboard[0]) != 2 || len(keyboard.Keyboard[1]) != 1 {
-		t.Fatalf("picker keyboard must contain Channel, Group and a separate Back row: %#v", keyboard)
+	if keyboard == nil || len(keyboard.Keyboard) != 1 || len(keyboard.Keyboard[0]) != 2 {
+		t.Fatalf("picker keyboard must contain only Channel and Group: %#v", keyboard)
 	}
 	if !keyboard.ResizeKeyboard || keyboard.OneTimeKeyboard {
 		t.Fatal("picker keyboard must resize and remain visible until selection or Back")
 	}
 	channel := keyboard.Keyboard[0][0]
 	group := keyboard.Keyboard[0][1]
-	if keyboard.Keyboard[1][0].Text != pickerBackText || keyboard.Keyboard[1][0].RequestChat != nil {
-		t.Fatalf("picker keyboard must include a normal Back button: %#v", keyboard.Keyboard[1][0])
-	}
 	if channel.Text != "Cʜᴀɴɴᴇʟ" || group.Text != "Gʀᴏᴜᴘ" {
 		t.Fatalf("picker labels = %q, %q", channel.Text, group.Text)
 	}

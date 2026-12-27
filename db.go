@@ -19,7 +19,7 @@ import (
 
 const (
 	StartConfigID  = "start_message"
-	DefaultCaption = "<b><i>» Hᴇʀᴇ ɪs ʏᴏᴜʀ ʟɪɴᴋ!</i></b>\n<b>» ᴄʟɪᴄᴋ ᴛʜᴇ ʙᴜᴛᴛᴏɴ ʙᴇʟᴏᴡ ᴛᴏ ᴘʀᴏᴄᴇᴇᴅ:</b>"
+	DefaultCaption = "<b><u>Iɴᴠɪᴛᴇ ʟɪɴᴋ</u></b>\n\n<i>Open your invitation below before it expires in two minutes.</i>"
 	DefaultButton  = "• ᴄʟɪᴄᴋ ʜᴇʀᴇ •"
 	OldDefaultCap  = "<blockquote><b><i>» Hᴇʀᴇ ɪs ʏᴏᴜʀ ʟɪɴᴋ!</i></b></blockquote><b>» ᴄʟɪᴄᴋ ᴛʜᴇ ʙᴜᴛᴛᴏɴ ʙᴇʟᴏᴡ ᴛᴏ ᴘʀᴏᴄᴇᴇᴅ:</b>"
 )
@@ -141,20 +141,21 @@ func normalizeNumbers(m bson.M) {
 }
 
 type StartConfig struct {
-	ID           string  `bson:"_id"`
-	Enabled      *bool   `bson:"enabled,omitempty"`
-	Text         string  `bson:"text,omitempty"`
-	AboutEnabled *bool   `bson:"about_enabled,omitempty"`
-	MediaType    *string `bson:"media_type,omitempty"`
-	MediaFileID  *string `bson:"media_file_id,omitempty"`
-	Button1Text  string  `bson:"button1_text,omitempty"`
-	Button1URL   string  `bson:"button1_url,omitempty"`
-	Button2Text  string  `bson:"button2_text,omitempty"`
-	Button2URL   string  `bson:"button2_url,omitempty"`
-	Button3Text  string  `bson:"button3_text,omitempty"`
-	Button3URL   string  `bson:"button3_url,omitempty"`
-	Button4Text  string  `bson:"button4_text,omitempty"`
-	Button4URL   string  `bson:"button4_url,omitempty"`
+	Entities     []bson.M `bson:"entities,omitempty"`
+	ID           string   `bson:"_id"`
+	Enabled      *bool    `bson:"enabled,omitempty"`
+	Text         string   `bson:"text,omitempty"`
+	AboutEnabled *bool    `bson:"about_enabled,omitempty"`
+	MediaType    *string  `bson:"media_type,omitempty"`
+	MediaFileID  *string  `bson:"media_file_id,omitempty"`
+	Button1Text  string   `bson:"button1_text,omitempty"`
+	Button1URL   string   `bson:"button1_url,omitempty"`
+	Button2Text  string   `bson:"button2_text,omitempty"`
+	Button2URL   string   `bson:"button2_url,omitempty"`
+	Button3Text  string   `bson:"button3_text,omitempty"`
+	Button3URL   string   `bson:"button3_url,omitempty"`
+	Button4Text  string   `bson:"button4_text,omitempty"`
+	Button4URL   string   `bson:"button4_url,omitempty"`
 }
 
 func (s StartConfig) IsEnabled() bool {
@@ -226,6 +227,7 @@ type UIStateDoc struct {
 }
 
 type BroadcastTaskDoc struct {
+	Revision         int64                 `bson:"revision"`
 	ID               string                `bson:"_id"`
 	OwnerID          int64                 `bson:"owner_id"`
 	ChatID           int64                 `bson:"chat_id"`
@@ -657,7 +659,7 @@ func (s *Store) AddUIStatePrompt(ctx context.Context, id string, messageID int64
 
 func (s *Store) TrackUIStatePrompt(ctx context.Context, id string, chatID, messageID int64) {
 	_, _ = s.UIState.UpdateOne(ctx, bson.M{"_id": id}, bson.M{
-		"$setOnInsert": bson.M{
+		"$set": bson.M{
 			"action":            "command_result",
 			"panel_chat_id":     chatID,
 			"prompt_message_id": messageID,

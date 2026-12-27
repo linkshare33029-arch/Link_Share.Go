@@ -47,10 +47,13 @@ func (a *App) updateBroadcastTask(task *BroadcastTaskDoc) error {
 	task.UpdatedAt = time.Now().UTC()
 	persistCtx, cancel := context.WithTimeout(a.RootCtx, 10*time.Second)
 	defer cancel()
-	result, err := a.Store.BroadcastTasks.UpdateOne(persistCtx, bson.M{
-		"_id":    task.ID,
-		"status": bson.M{"$ne": "cancelled"},
-	}, bson.M{
+	// Only the worker that owns this exact checkpoint may advance it.
+	filter := bson.M{"_id": task.ID, "status": bson.M{"$ne": "cancelled"}, "revision": task.Revision}
+	if task.Revision == 0 {
+		filter["revision"] = bson.M{"$in": bson.A{nil, 0}}
+	}
+	result, err := a.Store.BroadcastTasks.UpdateOne(persistCtx, filter, bson.M{
+		"$inc": bson.M{"revision": 1},
 		"$set": bson.M{
 			"status":             task.Status,
 			"operation":          task.Operation,
@@ -70,8 +73,9 @@ func (a *App) updateBroadcastTask(task *BroadcastTaskDoc) error {
 		return err
 	}
 	if result.MatchedCount == 0 {
-		return fmt.Errorf("broadcast task %s is already cancelled or no longer exists", task.ID)
+		return fmt.Errorf("broadcast task %s is cancelled, missing or superseded", task.ID)
 	}
+	task.Revision++
 	return nil
 }
 
@@ -230,12 +234,6 @@ func (a *App) runBroadcastCopy(ctx context.Context, task *BroadcastTaskDoc) bool
 	task.Delivered++
 	task.CurrentMessageID = copied.MessageID
 	if task.Pin {
-		task.Status = "pin_in_flight"
-		task.Operation = "pin"
-		if err := a.updateBroadcastTask(task); err != nil {
-			log.Printf("Could not checkpoint pin for recipient %d: %v", userID, err)
-			return false
-		}
 		return a.runBroadcastPin(ctx, task)
 	}
 
@@ -264,6 +262,8 @@ func (a *App) runBroadcast(ctx context.Context, task BroadcastTaskDoc) {
 	floodCtx := withFloodWaitHandler(ctx, func(_ string, retryAfter int, receivedAt time.Time) error {
 		retryAt := receivedAt.UTC().Add(time.Duration(retryAfter) * time.Second)
 		task.Status = "flood_wait"
+		// BSON dates have millisecond precision. Never round a retry down.
+		retryAt = retryAt.Add(time.Millisecond - 1).Truncate(time.Millisecond)
 		task.RetryAt = &retryAt
 		if err := a.updateBroadcastTask(&task); err != nil {
 			log.Printf("Could not persist broadcast FloodWait checkpoint for owner %d: %v", task.OwnerID, err)
@@ -272,6 +272,18 @@ func (a *App) runBroadcast(ctx context.Context, task BroadcastTaskDoc) {
 		return nil
 	})
 
+	// A crash after a retry starts must never leave a replayable flood_wait.
+	floodCtx = context.WithValue(floodCtx, beforeRetryKey{}, func() error {
+		task.Status = task.Operation + "_in_flight"
+		task.RetryAt = nil
+		return a.updateBroadcastTask(&task)
+	})
+
+	if task.NextIndex < 0 || task.NextIndex > len(task.RecipientIDs) ||
+		(task.Status == "flood_wait" && (task.NextIndex == len(task.RecipientIDs) || task.CurrentUserID != task.RecipientIDs[task.NextIndex])) {
+		a.markBroadcastNeedsReview(&task, fmt.Errorf("invalid recipient checkpoint"))
+		return
+	}
 	if task.Status == "flood_wait" {
 		if task.RetryAt == nil {
 			a.markBroadcastNeedsReview(&task, fmt.Errorf("saved FloodWait checkpoint has no retry time"))
@@ -320,12 +332,6 @@ func (a *App) runBroadcast(ctx context.Context, task BroadcastTaskDoc) {
 		if ctx.Err() != nil {
 			return
 		}
-		userID := task.RecipientIDs[task.NextIndex]
-		task.Status = "copy_in_flight"
-		task.Operation = "copy"
-		task.CurrentUserID = userID
-		task.CurrentMessageID = 0
-		task.RetryAt = nil
 		if !a.runBroadcastCopy(floodCtx, &task) {
 			return
 		}
@@ -407,6 +413,14 @@ func (a *App) restorePendingBroadcasts(ctx context.Context) error {
 			log.Printf("Could not decode broadcast checkpoint: %v", err)
 			continue
 		}
+		if !a.isOwner(task.OwnerID) {
+			task.Status = "cancelled"
+			task.LastError = "broadcast owner no longer authorized"
+			if err := a.updateBroadcastTask(&task); err != nil {
+				log.Printf("Could not retire broadcast %s: %v", task.ID, err)
+			}
+			continue
+		}
 		switch task.Status {
 		case "copy_in_flight", "pin_in_flight":
 			a.markBroadcastNeedsReview(&task, fmt.Errorf(
@@ -441,6 +455,14 @@ func (a *App) restorePendingBroadcasts(ctx context.Context) error {
 }
 
 func (a *App) cancelBroadcast(ctx context.Context, ownerID, chatID int64) bool {
+	if !a.stopBroadcast(ctx, ownerID) {
+		return false
+	}
+	a.clearBroadcastPrompt(ctx, ownerID, chatID)
+	return true
+}
+
+func (a *App) stopBroadcast(ctx context.Context, ownerID int64) bool {
 	a.broadcastMu.Lock()
 	if cancel, ok := a.broadcastCancels[ownerID]; ok {
 		cancel()
@@ -470,6 +492,10 @@ func (a *App) cancelBroadcast(ctx context.Context, ownerID, chatID int64) bool {
 		return false
 	}
 
+	return true
+}
+
+func (a *App) clearBroadcastPrompt(ctx context.Context, ownerID, chatID int64) {
 	key := fmt.Sprintf("broadcast:%d", ownerID)
 	state := a.Store.FindUIState(ctx, key)
 	a.Store.DeleteUIState(ctx, key)
@@ -482,7 +508,6 @@ func (a *App) cancelBroadcast(ctx context.Context, ownerID, chatID int64) bool {
 			_ = a.Bot.DeleteMessage(ctx, targetChat, state.PromptMessageID)
 		}
 	}
-	return true
 }
 
 func (a *App) broadcastTimeout(tCtx context.Context, ownerID, chatID int64) {
@@ -493,7 +518,11 @@ func (a *App) broadcastTimeout(tCtx context.Context, ownerID, chatID int64) {
 		return
 	case <-timer.C:
 	}
-	ctx, cancel := context.WithTimeout(a.RootCtx, 15*time.Second)
+	defer a.lockOwner(ownerID)()
+	if tCtx.Err() != nil {
+		return
+	}
+	ctx, cancel := context.WithCancel(a.RootCtx)
 	defer cancel()
 	key := fmt.Sprintf("broadcast:%d", ownerID)
 	if a.Store.FindUIState(ctx, key) != nil {
@@ -599,36 +628,25 @@ func (a *App) handleCancelCommand(ctx context.Context, msg *Message) {
 	cleanup := a.snapshotOwnerUI(ctx, chatID, ownerID)
 
 	a.broadcastMu.Lock()
-	hadTask := a.broadcastCancels[ownerID] != nil
-	a.broadcastMu.Unlock()
-	pending := a.Store.FindUIState(ctx, fmt.Sprintf("broadcast:%d", ownerID)) != nil
-	var task BroadcastTaskDoc
-	if err := a.Store.BroadcastTasks.FindOne(ctx, bson.M{
-		"owner_id": ownerID,
-		"status":   bson.M{"$in": bson.A{"running", "flood_wait", "copy_in_flight", "pin_in_flight"}},
-	}).Decode(&task); err == nil {
-		hadTask = true
+	stop := a.broadcastCancels[ownerID]
+	if stop != nil {
+		stop()
 	}
+	a.broadcastMu.Unlock()
+	stopped := a.stopBroadcast(ctx, ownerID)
+	pending := a.Store.FindUIState(ctx, fmt.Sprintf("broadcast:%d", ownerID)) != nil
 	text := "<i>No active broadcast task is running.</i>"
-	if hadTask || pending {
-		text = "<i>Broadcast cancellation requested.</i>"
+	if !stopped {
+		text = "<i>Could not confirm cancellation in storage. Please retry when storage is available.</i>"
+	} else if stop != nil || pending {
+		text = "<i>✨ Broadcast task cancelled. It will not resume automatically.</i>"
 	}
 	sent, err := a.Bot.SendMessage(ctx, SendMessageParams{ChatID: chatID, Text: text})
 	if err != nil || sent == nil {
 		return
 	}
-	if hadTask || pending {
-		if a.cancelBroadcast(ctx, ownerID, chatID) {
-			text = "<i>✨ Broadcast task cancelled. It will not resume automatically.</i>"
-		} else {
-			text = "<i>Broadcast stopped in this session, but the cancellation checkpoint could not be confirmed. Please retry when storage is available.</i>"
-		}
-		_ = a.Bot.EditMessageText(ctx, EditMessageTextParams{
-			ChatID:             chatID,
-			MessageID:          sent.MessageID,
-			Text:               text,
-			LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
-		})
+	if pending {
+		a.clearBroadcastPrompt(ctx, ownerID, chatID)
 	}
 	a.trackOwnerPrompt(ctx, ownerID, chatID, sent.MessageID)
 	a.finishOwnerCommandAfterResponse(ctx, msg, cleanup, ownerMessageRef{

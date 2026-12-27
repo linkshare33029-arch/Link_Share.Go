@@ -30,6 +30,7 @@ type App struct {
 	expiryCancels  map[string]context.CancelFunc
 	expiryContexts map[string]context.Context
 	pickerLocks    sync.Map
+	ownerLocks     sync.Map
 
 	broadcastMu       sync.Mutex
 	broadcastCancels  map[int64]context.CancelFunc
@@ -143,6 +144,13 @@ func parseCommand(text string) (cmd string, arg string, ok bool) {
 	return strings.ToLower(head), arg, true
 }
 
+func (a *App) lockOwner(id int64) func() {
+	value, _ := a.ownerLocks.LoadOrStore(id, &sync.Mutex{})
+	lock := value.(*sync.Mutex)
+	lock.Lock()
+	return lock.Unlock
+}
+
 func (a *App) handleUpdate(u Update) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -152,6 +160,17 @@ func (a *App) handleUpdate(u Update) {
 
 	ctx, cancel := context.WithCancel(a.RootCtx)
 	defer cancel()
+
+	// Keep an owner's panel edits and state transitions in the same critical section.
+	var actor *User
+	if u.CallbackQuery != nil {
+		actor = u.CallbackQuery.From
+	} else if u.Message != nil {
+		actor = u.Message.From
+	}
+	if actor != nil && a.isOwner(actor.ID) {
+		defer a.lockOwner(actor.ID)()
+	}
 
 	// Track private chat users with 0ms hot-path latency.
 	if u.Message != nil && u.Message.From != nil && u.Message.Chat != nil && u.Message.Chat.Type == "private" {
@@ -253,6 +272,9 @@ func (a *App) handleStart(ctx context.Context, msg *Message, code string) {
 				ChatID: msg.Chat.ID,
 				Text:   "<i>This link is invalid or no longer available.</i>",
 			})
+			if sendErr == nil && !owner {
+				a.rememberPublicStart(ctx, msg, response)
+			}
 			if sendErr == nil && owner {
 				a.trackOwnerPrompt(ctx, msg.From.ID, msg.Chat.ID, response.MessageID)
 				a.cancelBroadcast(ctx, msg.From.ID, msg.Chat.ID)
@@ -273,6 +295,31 @@ func (a *App) handleStart(ctx context.Context, msg *Message, code string) {
 	}
 }
 
+func (a *App) rememberPublicStart(ctx context.Context, msg *Message, sent ...*Message) {
+	if msg.Chat.Type != "private" || a.Store.UIState == nil {
+		return
+	}
+	var ids []int64
+	for _, m := range sent {
+		if m != nil && m.MessageID > 0 {
+			ids = append(ids, m.MessageID)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	var previous UIStateDoc
+	err := a.Store.UIState.FindOneAndReplace(ctx, bson.M{"_id": fmt.Sprintf("public:%d", msg.Chat.ID)}, bson.M{
+		"panel_chat_id":            msg.Chat.ID,
+		"extra_prompt_message_ids": ids,
+	}, options.FindOneAndReplace().SetUpsert(true)).Decode(&previous)
+	if err == nil || errors.Is(err, mongo.ErrNoDocuments) {
+		previous.PanelChatID = msg.Chat.ID
+		previous.PromptMessageID = msg.MessageID
+		a.deletePromptMessages(ctx, &previous)
+	}
+}
+
 func (a *App) sendStartPage(ctx context.Context, msg *Message) bool {
 	protectContent := msg.From != nil && !a.isOwner(msg.From.ID)
 	cfg, err := a.Store.GetStartConfig(ctx)
@@ -285,13 +332,16 @@ func (a *App) sendStartPage(ctx context.Context, msg *Message) bool {
 			Text:           "<i>This page is currently unavailable.</i>",
 			ProtectContent: protectContent,
 		})
+		if sendErr == nil && protectContent {
+			a.rememberPublicStart(ctx, msg, response)
+		}
 		if sendErr == nil && msg.From != nil && a.isOwner(msg.From.ID) && response != nil {
 			a.trackOwnerPrompt(ctx, msg.From.ID, msg.Chat.ID, response.MessageID)
 		}
 		return sendErr == nil
 	}
 
-	body := renderStartText(cfg, a.Bot.Me, msg.From)
+	body, entities, length := startContent(cfg, a.Bot.Me, msg.From)
 	markup := startConfigKeyboard(cfg)
 	mediaID := ""
 	mediaType := ""
@@ -305,21 +355,23 @@ func (a *App) sendStartPage(ctx context.Context, msg *Message) bool {
 	var panelMessage *Message
 	var companionMediaMessage *Message
 	var sendErr error
-	if mediaID != "" && mediaType == "photo" && telegramHTMLLength(body) <= 1024 {
+	if mediaID != "" && mediaType == "photo" && length <= 1024 {
 		panelMessage, sendErr = a.Bot.SendPhoto(ctx, SendMediaParams{
-			ChatID:         msg.Chat.ID,
-			Photo:          mediaID,
-			Caption:        body,
-			ReplyMarkup:    markup,
-			ProtectContent: protectContent,
+			ChatID:          msg.Chat.ID,
+			Photo:           mediaID,
+			Caption:         body,
+			CaptionEntities: entities,
+			ReplyMarkup:     markup,
+			ProtectContent:  protectContent,
 		})
-	} else if mediaID != "" && mediaType == "animation" && telegramHTMLLength(body) <= 1024 {
+	} else if mediaID != "" && mediaType == "animation" && length <= 1024 {
 		panelMessage, sendErr = a.Bot.SendAnimation(ctx, SendMediaParams{
-			ChatID:         msg.Chat.ID,
-			Animation:      mediaID,
-			Caption:        body,
-			ReplyMarkup:    markup,
-			ProtectContent: protectContent,
+			ChatID:          msg.Chat.ID,
+			Animation:       mediaID,
+			Caption:         body,
+			CaptionEntities: entities,
+			ReplyMarkup:     markup,
+			ProtectContent:  protectContent,
 		})
 	} else {
 		if mediaID != "" && mediaType == "photo" {
@@ -339,6 +391,7 @@ func (a *App) sendStartPage(ctx context.Context, msg *Message) bool {
 			panelMessage, sendErr = a.Bot.SendMessage(ctx, SendMessageParams{
 				ChatID:             msg.Chat.ID,
 				Text:               body,
+				Entities:           entities,
 				ReplyMarkup:        markup,
 				LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
 				ProtectContent:     protectContent,
@@ -346,11 +399,12 @@ func (a *App) sendStartPage(ctx context.Context, msg *Message) bool {
 		}
 	}
 
-	if sendErr != nil {
+	if isBadRequest(sendErr) && mediaID != "" && companionMediaMessage == nil {
 		log.Printf("Could not send configured Start page; using text fallback: %v", sendErr)
 		panelMessage, sendErr = a.Bot.SendMessage(ctx, SendMessageParams{
 			ChatID:             msg.Chat.ID,
 			Text:               body,
+			Entities:           entities,
 			ReplyMarkup:        markup,
 			LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
 			ProtectContent:     protectContent,
@@ -358,6 +412,9 @@ func (a *App) sendStartPage(ctx context.Context, msg *Message) bool {
 	}
 	if sendErr != nil || panelMessage == nil {
 		return false
+	}
+	if protectContent {
+		a.rememberPublicStart(ctx, msg, panelMessage, companionMediaMessage)
 	}
 	if msg.From != nil && a.isOwner(msg.From.ID) {
 		var extraMessageIDs []int64
@@ -437,6 +494,9 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 			Text:           errText,
 			ProtectContent: protectContent,
 		})
+		if sendErr == nil && protectContent {
+			a.rememberPublicStart(ctx, msg, response)
+		}
 		if sendErr == nil && msg.From != nil && a.isOwner(msg.From.ID) && response != nil {
 			a.trackOwnerPrompt(ctx, msg.From.ID, msg.Chat.ID, response.MessageID)
 		}
@@ -605,7 +665,7 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 						html.EscapeString(invite.InviteLink),
 						html.EscapeString(revokeErr.Error()),
 					)
-					notifyCtx, notifyCancel := context.WithTimeout(a.RootCtx, 10*time.Second)
+					notifyCtx, notifyCancel := context.WithCancel(a.RootCtx)
 					for ownerID := range a.OwnerIDs {
 						if _, notifyErr := a.Bot.SendMessage(notifyCtx, SendMessageParams{
 							ChatID: ownerID,
@@ -632,6 +692,9 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 			Text:           errText,
 			ProtectContent: protectContent,
 		})
+		if promptErr == nil && protectContent {
+			a.rememberPublicStart(ctx, msg, response)
+		}
 		if promptErr == nil && msg.From != nil && a.isOwner(msg.From.ID) && response != nil {
 			a.trackOwnerPrompt(ctx, msg.From.ID, msg.Chat.ID, response.MessageID)
 		}
@@ -649,6 +712,9 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 			Text:           "<i>Something went wrong while saving your invite. The link has been revoked. Please try again.</i>",
 			ProtectContent: protectContent,
 		})
+		if promptErr == nil && protectContent {
+			a.rememberPublicStart(ctx, msg, response)
+		}
 		if promptErr == nil && msg.From != nil && a.isOwner(msg.From.ID) && response != nil {
 			a.trackOwnerPrompt(ctx, msg.From.ID, msg.Chat.ID, response.MessageID)
 		}
@@ -656,6 +722,9 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 	}
 	a.scheduleExpiry(record)
 
+	if protectContent {
+		a.rememberPublicStart(ctx, msg, delivered...)
+	}
 	if msg.From != nil && a.isOwner(msg.From.ID) && postMessage != nil {
 		var extraMessageIDs []int64
 		for _, deliveredMessage := range delivered {
@@ -713,14 +782,14 @@ func (a *App) syncChatFromUpdate(chat *Chat) {
 				return
 			}
 			if result.ModifiedCount > 0 && t != doc.Title {
-				a.refreshHomePanels(ctx)
+				a.refreshHomePanels(a.RootCtx)
 			}
 		}(doc.ID, title, unamePtr, livePrivate)
 	}
 }
 
 func (a *App) syncSingleChatMeta(doc ChatDoc) {
-	ctx, cancel := context.WithTimeout(a.RootCtx, 10*time.Second)
+	ctx, cancel := context.WithCancel(a.RootCtx)
 	defer cancel()
 	liveChat, err := a.Bot.GetChat(ctx, doc.ChatID)
 	if err != nil {
@@ -1102,7 +1171,8 @@ func sameOwnerUIState(before, current *UIStateDoc) bool {
 	if before == nil || current == nil {
 		return false
 	}
-	return (before.MessageID != 0 && current.MessageID == before.MessageID) ||
+	return (before.PanelMessageID != 0 && before.PanelMessageID == current.PanelMessageID && before.Action == current.Action) ||
+		(before.MessageID != 0 && current.MessageID == before.MessageID) ||
 		(before.PromptMessageID != 0 && current.PromptMessageID == before.PromptMessageID)
 }
 
@@ -1112,10 +1182,12 @@ func (a *App) finishOwnerCommandAfterResponse(ctx context.Context, msg *Message,
 			a.closeReplyKeyboard(ctx, msg.Chat.ID)
 		}
 		var wg sync.WaitGroup
+		seen := make(map[ownerMessageRef]bool)
 		deleteMessage := func(ref ownerMessageRef) {
-			if ref.MessageID == 0 || (ref.ChatID == keepPanel.ChatID && ref.MessageID == keepPanel.MessageID) {
+			if ref.MessageID == 0 || ref == keepPanel || seen[ref] {
 				return
 			}
+			seen[ref] = true
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
@@ -1128,16 +1200,24 @@ func (a *App) finishOwnerCommandAfterResponse(ctx context.Context, msg *Message,
 		for _, ref := range cleanup.Panels {
 			deleteMessage(ref)
 		}
+		deleteMessage(ownerMessageRef{ChatID: msg.Chat.ID, MessageID: msg.MessageID})
 		wg.Wait()
 
 		for key, before := range cleanup.States {
+			if before == nil {
+				continue
+			}
+			if strings.HasPrefix(key, "result_prompt:") {
+				_, _ = a.Store.UIState.UpdateOne(ctx, bson.M{"_id": key}, bson.M{
+					"$pull": bson.M{"extra_prompt_message_ids": bson.M{"$in": append(before.ExtraPromptMessageIDs, before.PromptMessageID)}},
+				})
+			}
 			current := a.Store.FindUIState(ctx, key)
 			if sameOwnerUIState(before, current) {
 				a.Store.DeleteUIState(ctx, key)
 			}
 		}
-	}
-	if msg != nil && msg.Chat != nil {
+	} else if msg != nil && msg.Chat != nil {
 		_ = a.Bot.DeleteMessage(ctx, msg.Chat.ID, msg.MessageID)
 	}
 }
@@ -1165,48 +1245,14 @@ func (a *App) showStartSettings(ctx context.Context, msg *Message, backCallback 
 		return false
 	}
 	cfg, _ := a.Store.GetStartConfig(ctx)
-	body := startSettingsBody(cfg)
-	markup := startSettingsKeyboard(backCallback)
-	panelKey := fmt.Sprintf("settings:%d", msg.Chat.ID)
-	homeKey := fmt.Sprintf("home:%d", msg.Chat.ID)
-
-	existing := a.Store.FindUIState(ctx, panelKey)
-	if existing == nil {
-		existing = a.Store.FindUIState(ctx, homeKey)
-	}
-	if existing != nil && existing.MessageID != 0 {
-		err := a.Bot.EditMessageText(ctx, EditMessageTextParams{
-			ChatID:             msg.Chat.ID,
-			MessageID:          existing.MessageID,
-			Text:               body,
-			ReplyMarkup:        markup,
-			LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
-		})
-		if err == nil || isMessageNotModified(err) {
-			a.Store.UpsertUIState(ctx, panelKey, bson.M{
-				"message_id":    existing.MessageID,
-				"settings_root": backCallback == "allsettings:home",
-			})
-			a.Store.DeleteUIState(ctx, homeKey)
-			return true
-		}
-		log.Printf("Could not reuse previous owner panel: %v", err)
+	if !a.editPanel(ctx, msg, startSettingsBody(cfg), startSettingsKeyboard(backCallback)) {
 		return false
 	}
-	sent, err := a.Bot.SendMessage(ctx, SendMessageParams{
-		ChatID:             msg.Chat.ID,
-		Text:               body,
-		ReplyMarkup:        markup,
-		LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
-	})
-	if err != nil {
-		return false
-	}
-	a.Store.UpsertUIState(ctx, panelKey, bson.M{
-		"message_id":    sent.MessageID,
+	a.Store.UpsertUIState(ctx, fmt.Sprintf("settings:%d", msg.Chat.ID), bson.M{
+		"message_id":    msg.MessageID,
 		"settings_root": backCallback == "allsettings:home",
 	})
-	a.Store.DeleteUIState(ctx, homeKey)
+	a.Store.DeleteUIState(ctx, fmt.Sprintf("home:%d", msg.Chat.ID))
 	return true
 }
 
@@ -1214,7 +1260,7 @@ func (a *App) showSettings(ctx context.Context, msg *Message, backCallback strin
 	if msg == nil || msg.Chat == nil {
 		return false
 	}
-	body := "<b><u>LINKS POST</u></b>\n\n<i>Customize the caption, media, and button for generated invite posts.</i>"
+	body := "<b><u>Lɪɴᴋꜱ ᴘᴏꜱᴛ</u></b>\n\n<i>Customize the caption, media, and button for generated invite posts.</i>"
 	if !a.editPanel(ctx, msg, body, settingsKeyboard(backCallback)) {
 		return false
 	}
@@ -1365,7 +1411,7 @@ func (a *App) handleSetCommand(ctx context.Context, msg *Message) {
 	cleanup := a.snapshotOwnerUI(ctx, chatID, ownerID)
 	sent, err := a.Bot.SendMessage(ctx, SendMessageParams{
 		ChatID:             chatID,
-		Text:               "<b><u>LINKS POST</u></b>\n\n<i>Customize the caption, media, and button for generated invite posts.</i>",
+		Text:               "<b><u>Lɪɴᴋꜱ ᴘᴏꜱᴛ</u></b>\n\n<i>Customize the caption, media, and button for generated invite posts.</i>",
 		ReplyMarkup:        settingsKeyboard("allsettings:home"),
 		LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
 	})
@@ -1420,15 +1466,17 @@ func (a *App) handleUnknownOwnerCommand(ctx context.Context, msg *Message) {
 		return
 	}
 	a.Store.UpsertUIState(ctx, fmt.Sprintf("home:%d", chatID), bson.M{
-		"message_id": sent.MessageID,
-		"page":       0,
+		"message_id":    sent.MessageID,
+		"page":          0,
+		"action":        "",
+		"back_callback": "",
 	})
 	a.cancelBroadcast(ctx, ownerID, chatID)
 	a.finishOwnerCommandAfterResponse(ctx, msg, cleanup, ownerMessageRef{ChatID: chatID, MessageID: sent.MessageID})
 }
 
 func (a *App) handleCallbackQuery(ctx context.Context, call *CallbackQuery) {
-	if call == nil || call.From == nil || call.Message == nil {
+	if call == nil || call.From == nil || call.Message == nil || call.Message.Chat == nil {
 		return
 	}
 	data := call.Data
@@ -1542,11 +1590,11 @@ func (a *App) handleStartAbout(ctx context.Context, call *CallbackQuery) {
 
 func (a *App) handleStartBack(ctx context.Context, call *CallbackQuery) {
 	cfg, _ := a.Store.GetStartConfig(ctx)
-	body := renderStartText(cfg, a.Bot.Me, call.From)
+	body, entities, length := startContent(cfg, a.Bot.Me, call.From)
 	markup := startConfigKeyboard(cfg)
 	isMedia := len(call.Message.Photo) > 0 || call.Message.Animation != nil || call.Message.Document != nil
 	if isMedia {
-		if telegramHTMLLength(body) > 1024 {
+		if length > 1024 {
 			_ = a.Bot.AnswerCallbackQuery(ctx, call.ID,
 				"The configured Start caption exceeds Telegram's 1024-character media-caption limit.",
 				true,
@@ -1558,6 +1606,7 @@ func (a *App) handleStartBack(ctx context.Context, call *CallbackQuery) {
 			ChatID:      call.Message.Chat.ID,
 			MessageID:   call.Message.MessageID,
 			Caption:     body,
+			Entities:    entities,
 			ReplyMarkup: markup,
 		}); err != nil {
 			log.Printf("Could not restore Start page caption after About: %v", err)
@@ -1568,6 +1617,7 @@ func (a *App) handleStartBack(ctx context.Context, call *CallbackQuery) {
 			ChatID:             call.Message.Chat.ID,
 			MessageID:          call.Message.MessageID,
 			Text:               body,
+			Entities:           entities,
 			ReplyMarkup:        markup,
 			LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
 		}); err != nil {
@@ -1583,7 +1633,7 @@ func (a *App) handleAllSettingsNav(ctx context.Context, call *CallbackQuery, act
 
 	switch action {
 	case "links":
-		body := "<b><u>LINKS POST</u></b>\n\n<i>Customize the caption, media, and button for generated invite posts.</i>"
+		body := "<b><u>Lɪɴᴋꜱ ᴘᴏꜱᴛ</u></b>\n\n<i>Customize the caption, media, and button for generated invite posts.</i>"
 		updated = a.editPanel(ctx, call.Message, body, settingsKeyboard("allsettings:home"))
 	case "start":
 		updated = a.showStartSettings(ctx, call.Message, "allsettings:home")
@@ -1616,7 +1666,7 @@ func (a *App) handleAllSettingsNav(ctx context.Context, call *CallbackQuery, act
 	case "home":
 		updated = a.editPanel(ctx, call.Message, allSettingsBody(a.Bot.Me), allSettingsKeyboard(false))
 		if updated {
-			a.Store.UpsertUIState(ctx, fmt.Sprintf("settings:%d", chatID), bson.M{"settings_root": true})
+			a.Store.UpsertUIState(ctx, fmt.Sprintf("settings:%d", chatID), bson.M{"message_id": call.Message.MessageID, "settings_root": true})
 		}
 	case "back":
 		updated = a.renderHome(ctx, call.Message, true)
@@ -1650,7 +1700,6 @@ func (a *App) handleStartCfgCallback(ctx context.Context, call *CallbackQuery, a
 	if navState != nil && navState.SettingsRoot {
 		backCallback = "allsettings:home"
 	}
-	oldPrompt := a.Store.FindUIState(ctx, fmt.Sprintf("prompt:%d", call.From.ID))
 
 	if action == "cancel" {
 		pending := a.Store.FindUIState(ctx, fmt.Sprintf("prompt:%d", call.From.ID))
@@ -1662,9 +1711,9 @@ func (a *App) handleStartCfgCallback(ctx context.Context, call *CallbackQuery, a
 			case strings.HasPrefix(pending.Action, "start_button_"):
 				body, markup = startButtonsBody(cfg), startButtonsKeyboard(cfg)
 			case pending.Action == "start_caption":
-				body, markup = "<b><u>CAPTION</u></b>\n\n<i>Customize your bot's start message Caption.</i>", startSubmenuKeyboard("caption", cfg)
+				body, markup = "<b><u>Cᴀᴘᴛɪᴏɴ</u></b>\n\n<i>Choose the caption that visitors see on the Start page.</i>", startSubmenuKeyboard("caption", cfg)
 			case pending.Action == "start_media":
-				body, markup = "<b><u>MEDIA</u></b>\n\n<i>Include an image or GIF with your start message.</i>", startSubmenuKeyboard("media", cfg)
+				body, markup = "<b><u>Mᴇᴅɪᴀ</u></b>\n\n<i>Choose a photo or GIF to display with the Start message.</i>", startSubmenuKeyboard("media", cfg)
 			default:
 				body, markup = startSettingsBody(cfg), startSettingsKeyboard(backCallback)
 			}
@@ -1730,7 +1779,7 @@ func (a *App) handleStartCfgCallback(ctx context.Context, call *CallbackQuery, a
 
 	if action == "caption" {
 		_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "", false)
-		if a.editPanel(ctx, call.Message, "<b><u>CAPTION</u></b>\n\n<i>Customize your bot's start message caption.</i>", startSubmenuKeyboard("caption", cfg)) {
+		if a.editPanel(ctx, call.Message, "<b><u>Cᴀᴘᴛɪᴏɴ</u></b>\n\n<i>Choose the caption that visitors see on the Start page.</i>", startSubmenuKeyboard("caption", cfg)) {
 			a.clearOwnerPrompt(ctx, call.From.ID)
 		}
 		return
@@ -1751,7 +1800,7 @@ func (a *App) handleStartCfgCallback(ctx context.Context, call *CallbackQuery, a
 	}
 
 	if action == "caption_default" {
-		if _, updateErr := a.Store.Settings.UpdateOne(ctx, bson.M{"_id": StartConfigID}, bson.M{"$unset": bson.M{"text": ""}}); updateErr != nil {
+		if _, updateErr := a.Store.Settings.UpdateOne(ctx, bson.M{"_id": StartConfigID}, bson.M{"$unset": bson.M{"text": "", "entities": ""}}); updateErr != nil {
 			log.Printf("Could not reset Start caption: %v", updateErr)
 			_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "Could not restore the default caption. Please try again.", true)
 			return
@@ -1759,7 +1808,7 @@ func (a *App) handleStartCfgCallback(ctx context.Context, call *CallbackQuery, a
 		a.Store.CleanupEmptyStartConfig(ctx)
 		cfg, _ = a.Store.GetStartConfig(ctx)
 		_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "✨ Successfully Restored to default.", true)
-		if a.editPanel(ctx, call.Message, "<b><u>CAPTION</u></b>\n\n<i>Customize your bot's start message caption.</i>", startSubmenuKeyboard("caption", cfg)) {
+		if a.editPanel(ctx, call.Message, "<b><u>Cᴀᴘᴛɪᴏɴ</u></b>\n\n<i>Choose the caption that visitors see on the Start page.</i>", startSubmenuKeyboard("caption", cfg)) {
 			a.clearOwnerPrompt(ctx, call.From.ID)
 		}
 		return
@@ -1767,7 +1816,7 @@ func (a *App) handleStartCfgCallback(ctx context.Context, call *CallbackQuery, a
 
 	if action == "media" {
 		_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "", false)
-		if a.editPanel(ctx, call.Message, "<b><u>MEDIA</u></b>\n\n<i>Include an image or GIF with your start message.</i>", startSubmenuKeyboard("media", cfg)) {
+		if a.editPanel(ctx, call.Message, "<b><u>Mᴇᴅɪᴀ</u></b>\n\n<i>Choose a photo or GIF to display with the Start message.</i>", startSubmenuKeyboard("media", cfg)) {
 			a.clearOwnerPrompt(ctx, call.From.ID)
 		}
 		return
@@ -1782,7 +1831,7 @@ func (a *App) handleStartCfgCallback(ctx context.Context, call *CallbackQuery, a
 		a.Store.CleanupEmptyStartConfig(ctx)
 		cfg, _ = a.Store.GetStartConfig(ctx)
 		_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "✨ Successfully removed your bot start poster.", true)
-		if a.editPanel(ctx, call.Message, "<b><u>MEDIA</u></b>\n\n<i>Include an image or GIF with your start message.</i>", startSubmenuKeyboard("media", cfg)) {
+		if a.editPanel(ctx, call.Message, "<b><u>Mᴇᴅɪᴀ</u></b>\n\n<i>Choose a photo or GIF to display with the Start message.</i>", startSubmenuKeyboard("media", cfg)) {
 			a.clearOwnerPrompt(ctx, call.From.ID)
 		}
 		return
@@ -1792,7 +1841,7 @@ func (a *App) handleStartCfgCallback(ctx context.Context, call *CallbackQuery, a
 	switch {
 	case action == "caption_edit":
 		promptAction = "start_caption"
-		promptText = "Send The New Caption text.\n\n" +
+		promptText = "Send the new caption for the Start page.\n\n" +
 			"Available variables (tap any item to copy):\n" +
 			"<code>{bot_name}</code> — Bot display name\n" +
 			"<code>{bot_mention}</code> — Linked bot name\n" +
@@ -1801,7 +1850,7 @@ func (a *App) handleStartCfgCallback(ctx context.Context, call *CallbackQuery, a
 			"<code>{anime}</code> — Lexi Anime link"
 	case action == "media_edit":
 		promptAction = "start_media"
-		promptText = "Only GIFs and images are supported. Send the new start media here."
+		promptText = "Send a photo or GIF to display with the Start message."
 	case strings.HasPrefix(action, "button"):
 		idx, err := strconv.Atoi(strings.TrimPrefix(action, "button"))
 		if err != nil || idx < 1 || idx > 4 {
@@ -1827,34 +1876,14 @@ func (a *App) handleStartCfgCallback(ctx context.Context, call *CallbackQuery, a
 			return
 		}
 		promptAction = fmt.Sprintf("start_button_text_%d", idx)
-		promptText = fmt.Sprintf("Send text for Start Message Button %d.", idx)
+		promptText = fmt.Sprintf("Send a label of 1 to 64 characters for Start button %d.", idx)
 	default:
 		_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "Unknown setting", true)
 		return
 	}
 
-	prompt, err := a.Bot.SendMessage(ctx, SendMessageParams{
-		ChatID: call.Message.Chat.ID,
-		Text:   fmt.Sprintf("<i>%s</i>", promptText),
-		ReplyMarkup: &InlineKeyboardMarkup{
-			InlineKeyboard: [][]InlineKeyboardButton{
-				{{Text: smallCapsLabel("Cancel"), CallbackData: "startcfg:cancel"}},
-			},
-		},
-	})
-	if err == nil {
-		now := time.Now().UTC()
-		a.Store.UpsertUIState(ctx, fmt.Sprintf("prompt:%d", call.From.ID), bson.M{
-			"action":                   promptAction,
-			"panel_chat_id":            call.Message.Chat.ID,
-			"panel_message_id":         call.Message.MessageID,
-			"prompt_message_id":        prompt.MessageID,
-			"extra_prompt_message_ids": []int64{},
-			"updated_at":               now,
-		})
-		a.deletePromptMessages(ctx, oldPrompt)
-	}
 	_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "", false)
+	a.openInput(ctx, call, promptAction, promptText)
 }
 
 func (a *App) handleHomePageNav(ctx context.Context, call *CallbackQuery, pageStr string) {
@@ -1905,6 +1934,9 @@ const pickerBackText = "❮❮ ʙᴀᴄᴋ"
 func pickerReplyKeyboard() (*ReplyKeyboardMarkup, int64, int64) {
 	channelRequestID := randomRequestID()
 	groupRequestID := randomRequestID()
+	for groupRequestID == channelRequestID {
+		groupRequestID = randomRequestID()
+	}
 	userRights := &ChatAdministratorRights{
 		CanManageChat: true,
 	}
@@ -1940,7 +1972,6 @@ func pickerReplyKeyboard() (*ReplyKeyboardMarkup, int64, int64) {
 					},
 				},
 			},
-			{{Text: pickerBackText}},
 		},
 		ResizeKeyboard: true,
 	}
@@ -1976,37 +2007,17 @@ func (a *App) handleAddMenu(ctx context.Context, call *CallbackQuery) {
 	if !a.editPanel(
 		ctx,
 		call.Message,
-		"<b><u>ADD CHAT</u></b>\n\n<i>Select the destination channel or group for this operation.</i>",
+		"<b><u>Aᴅᴅ ᴄʜᴀᴛ</u></b>\n\n<i>Select the destination channel or group for this operation.</i>",
 		pickerPanelKeyboard(panelBack),
 	) {
 		return
 	}
-	a.Store.UpsertUIState(ctx, fmt.Sprintf("home:%d", call.Message.Chat.ID), bson.M{"message_id": call.Message.MessageID, "action": "add_picker"})
-	a.clearOwnerPrompt(ctx, call.From.ID)
-	keyboard, channelRequestID, groupRequestID := pickerReplyKeyboard()
-	prompt, err := a.Bot.SendMessage(ctx, SendMessageParams{
-		ChatID:      call.Message.Chat.ID,
-		Text:        "<i>Select a option below.👇</i>",
-		ReplyMarkup: keyboard,
-	})
-	if err != nil {
-		log.Printf("Could not send Add Chat picker keyboard to owner %d: %v", call.From.ID, err)
-		_, _ = a.Bot.SendMessage(ctx, SendMessageParams{
-			ChatID: call.Message.Chat.ID,
-			Text:   "<i>Could not open the chat picker. Please try Add again. Error: " + html.EscapeString(truncateRunes(err.Error(), 250)) + "</i>",
-		})
-		return
-	}
-	a.Store.UpsertUIState(ctx, fmt.Sprintf("picker:%d", call.From.ID), bson.M{
-		"action":                   pickerAction,
-		"prompt_message_id":        prompt.MessageID,
-		"panel_chat_id":            call.Message.Chat.ID,
-		"panel_message_id":         call.Message.MessageID,
-		"home_page":                homePage,
-		"back_callback":            parentBack,
-		"channel_request_id":       channelRequestID,
-		"group_request_id":         groupRequestID,
-		"extra_prompt_message_ids": []int64{},
+	a.openPicker(ctx, call, "add_picker", bson.M{
+		"action":           pickerAction,
+		"panel_chat_id":    call.Message.Chat.ID,
+		"panel_message_id": call.Message.MessageID,
+		"home_page":        homePage,
+		"back_callback":    parentBack,
 	})
 }
 
@@ -2027,39 +2038,46 @@ func (a *App) handleReplaceMenu(ctx context.Context, call *CallbackQuery, code s
 	if !a.editPanel(
 		ctx,
 		call.Message,
-		"<b><u>REPLACE CHAT</u></b>\n\n<i>Select the replacement channel or group. The existing deeplink will remain unchanged.</i>",
+		"<b><u>Rᴇᴘʟᴀᴄᴇ ᴄʜᴀᴛ</u></b>\n\n<i>Select the replacement channel or group. The existing deeplink will remain unchanged.</i>",
 		pickerPanelKeyboard(panelBack),
 	) {
 		return
 	}
-	a.Store.UpsertUIState(ctx, fmt.Sprintf("home:%d", call.Message.Chat.ID), bson.M{"message_id": call.Message.MessageID, "action": "replace_picker"})
-	a.clearOwnerPrompt(ctx, call.From.ID)
-	keyboard, channelRequestID, groupRequestID := pickerReplyKeyboard()
+	a.openPicker(ctx, call, "replace_picker", bson.M{
+		"action":           "replace",
+		"target_code":      code,
+		"panel_chat_id":    call.Message.Chat.ID,
+		"panel_message_id": call.Message.MessageID,
+		"home_page":        homePage,
+		"back_callback":    parentBack,
+	})
+}
+
+func (a *App) openPicker(ctx context.Context, call *CallbackQuery, action string, state bson.M) {
+	keyboard, channelID, groupID := pickerReplyKeyboard()
+	chatID := call.Message.Chat.ID
 	prompt, err := a.Bot.SendMessage(ctx, SendMessageParams{
-		ChatID:      call.Message.Chat.ID,
+		ChatID:      chatID,
 		Text:        "<i>Select a option below.👇</i>",
 		ReplyMarkup: keyboard,
 	})
+	a.clearOwnerPrompt(ctx, call.From.ID)
 	if err != nil {
-		log.Printf("Could not send Replace Chat picker keyboard to owner %d: %v", call.From.ID, err)
-		_, _ = a.Bot.SendMessage(ctx, SendMessageParams{
-			ChatID: call.Message.Chat.ID,
-			Text:   "<i>Could not open the chat picker. Please try Replace again. Error: " + html.EscapeString(truncateRunes(err.Error(), 250)) + "</i>",
-		})
+		log.Printf("Could not open chat picker: %v", err)
+		if sent, sendErr := a.Bot.SendMessage(ctx, SendMessageParams{
+			ChatID: chatID,
+			Text:   "<i>Could not open the chat picker. Go back and try again.</i>",
+		}); sendErr == nil {
+			a.trackOwnerPrompt(ctx, call.From.ID, chatID, sent.MessageID)
+		}
 		return
 	}
-	a.Store.UpsertUIState(ctx, fmt.Sprintf("picker:%d", call.From.ID), bson.M{
-		"action":                   "replace",
-		"target_code":              code,
-		"prompt_message_id":        prompt.MessageID,
-		"panel_chat_id":            call.Message.Chat.ID,
-		"panel_message_id":         call.Message.MessageID,
-		"home_page":                homePage,
-		"back_callback":            parentBack,
-		"channel_request_id":       channelRequestID,
-		"group_request_id":         groupRequestID,
-		"extra_prompt_message_ids": []int64{},
-	})
+	state["prompt_message_id"] = prompt.MessageID
+	state["channel_request_id"] = channelID
+	state["group_request_id"] = groupID
+	state["extra_prompt_message_ids"] = []int64{}
+	a.Store.UpsertUIState(ctx, fmt.Sprintf("picker:%d", call.From.ID), state)
+	a.Store.UpsertUIState(ctx, fmt.Sprintf("home:%d", chatID), bson.M{"message_id": call.Message.MessageID, "action": action})
 }
 
 func (a *App) closeReplyKeyboard(ctx context.Context, chatID int64) {
@@ -2068,7 +2086,7 @@ func (a *App) closeReplyKeyboard(ctx context.Context, chatID int64) {
 		Text:        "\u2063",
 		ReplyMarkup: &ReplyKeyboardRemove{RemoveKeyboard: true},
 	})
-	if err != nil {
+	if isBadRequest(err) {
 		// Telegram clients require a non-empty message to deliver keyboard
 		// removal. Fall back to the documented visible placeholder, then clean it.
 		msg, err = a.Bot.SendMessage(ctx, SendMessageParams{
@@ -2144,6 +2162,11 @@ func (a *App) restorePickerPanel(ctx context.Context, ownerID int64, state *UISt
 			shouldShowAddChatButton(state.BackCallback),
 		)
 	}
+	if copyLink != "" && restoreMarkup != nil {
+		restoreBody += "\n\n<i>Share this link with visitors:</i>\n<i>" + html.EscapeString(copyLink) + "</i>"
+		copyRow := []InlineKeyboardButton{{Text: smallCapsLabel("Copy"), CopyText: &CopyTextButton{Text: copyLink}}}
+		restoreMarkup.InlineKeyboard = append([][]InlineKeyboardButton{copyRow}, restoreMarkup.InlineKeyboard...)
+	}
 	if err := a.Bot.EditMessageText(ctx, EditMessageTextParams{
 		ChatID:             state.PanelChatID,
 		MessageID:          state.PanelMessageID,
@@ -2161,7 +2184,7 @@ func (a *App) restorePickerPanel(ctx context.Context, ownerID int64, state *UISt
 	}
 
 	if copyLink != "" {
-		successText := "<i>✨ Chat added successfully. Your unique deeplink is below.</i>"
+		successText := "<i>✨ Chat added. Use Copy to share the link.</i>"
 		if state.Action == "replace" {
 			successText = "<i>✨ Destination updated successfully. The existing deeplink remains unchanged.</i>"
 		}
@@ -2175,21 +2198,6 @@ func (a *App) restorePickerPanel(ctx context.Context, ownerID int64, state *UISt
 				"panel_message_id":  state.PanelMessageID,
 				"prompt_message_id": prompt.MessageID,
 			})
-		}
-		if linkMessage, err := a.Bot.SendMessage(ctx, SendMessageParams{
-			ChatID: state.PanelChatID,
-			Text: fmt.Sprintf(
-				"<b><u>YOUR DEEPLINK</u></b>\n\n<i>%s</i>",
-				html.EscapeString(copyLink),
-			),
-			LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
-			ReplyMarkup: &InlineKeyboardMarkup{
-				InlineKeyboard: [][]InlineKeyboardButton{{
-					{Text: smallCapsLabel("Copy"), CopyText: &CopyTextButton{Text: copyLink}},
-				}},
-			},
-		}); err == nil && linkMessage != nil {
-			a.Store.AddUIStatePrompt(ctx, fmt.Sprintf("prompt:%d", ownerID), linkMessage.MessageID)
 		}
 	} else if notice != "" {
 		if prompt, err := a.Bot.SendMessage(ctx, SendMessageParams{
@@ -2269,10 +2277,6 @@ func (a *App) processChatSelection(ctx context.Context, msg *Message, chatID int
 		return
 	}
 	_ = a.Bot.DeleteMessage(ctx, msg.Chat.ID, msg.MessageID)
-	// Remove the ReplyKeyboard immediately after a valid selection, before
-	// network permission checks can add latency.
-	a.closeReplyKeyboard(ctx, msg.Chat.ID)
-
 	var chat *Chat
 	var botMember, ownerMember *ChatMember
 	var chatErr, botMemberErr, ownerMemberErr error
@@ -2306,6 +2310,14 @@ func (a *App) processChatSelection(ctx context.Context, msg *Message, chatID int
 		wg.Wait()
 	}
 
+	reject := func(reason string) {
+		if sent, err := a.Bot.SendMessage(ctx, SendMessageParams{
+			ChatID: msg.Chat.ID,
+			Text:   "<i>" + reason + "</i>",
+		}); err == nil {
+			a.Store.AddUIStatePrompt(ctx, key, sent.MessageID)
+		}
+	}
 	if chatErr != nil || botMemberErr != nil || ownerMemberErr != nil {
 		err := chatErr
 		if err == nil {
@@ -2314,31 +2326,31 @@ func (a *App) processChatSelection(ctx context.Context, msg *Message, chatID int
 		if err == nil {
 			err = ownerMemberErr
 		}
-		a.Store.DeleteUIState(ctx, key)
-		a.restorePickerPanel(ctx, msg.From.ID, state, true, fmt.Sprintf("Could not add the chat: %s", html.EscapeString(truncateRunes(err.Error(), 300))), "")
+		reject(fmt.Sprintf("Could not add the chat: %s", html.EscapeString(truncateRunes(err.Error(), 300))))
 		return
 	}
 	if chat.Type != "channel" && chat.Type != "group" && chat.Type != "supergroup" {
-		a.Store.DeleteUIState(ctx, key)
-		a.restorePickerPanel(ctx, msg.From.ID, state, true, "Only channels, groups, and supergroups can be selected.", "")
+		reject("Only channels, groups, and supergroups can be selected.")
 		return
 	}
 	if ownerMember.Status != "creator" &&
 		(ownerMember.Status != "administrator" || !ownerMember.CanManageChat) {
-		a.Store.DeleteUIState(ctx, key)
-		a.restorePickerPanel(ctx, msg.From.ID, state, true, "You must be an administrator with Manage Chat permission in the selected destination.", "")
+		reject("You must be an administrator with Manage Chat permission in the selected destination.")
 		return
 	}
 	if botMember.Status != "administrator" && botMember.Status != "creator" {
-		a.Store.DeleteUIState(ctx, key)
-		a.restorePickerPanel(ctx, msg.From.ID, state, true, "Please make the bot an administrator in the selected chat and grant it permission to invite users.", "")
+		reject("Please make the bot an administrator in the selected chat and grant it permission to invite users.")
 		return
 	}
 	if !botMember.CanInviteUsers && botMember.Status != "creator" {
-		a.Store.DeleteUIState(ctx, key)
-		a.restorePickerPanel(ctx, msg.From.ID, state, true, "Please grant the bot permission to invite users, then select the chat again.", "")
+		reject("Please grant the bot permission to invite users, then select the chat again.")
 		return
 	}
+
+	a.closeReplyKeyboard(ctx, msg.Chat.ID)
+	a.deletePromptMessages(ctx, state)
+	state.PromptMessageID = 0
+	state.ExtraPromptMessageIDs = nil
 
 	title := chat.Title
 	if title == "" {
@@ -2559,35 +2571,42 @@ func (a *App) handleCfgDefault(ctx context.Context, call *CallbackQuery) {
 	}
 }
 
+func inputPanel(action, instructions string) (string, *InlineKeyboardMarkup) {
+	title, back := "Iɴᴠɪᴛᴇ ᴘᴏꜱᴛ", "settings"
+	switch {
+	case action == "start_caption":
+		title, back = "Sᴛᴀʀᴛ ᴄᴀᴘᴛɪᴏɴ", "startcfg:caption"
+	case action == "start_media":
+		title, back = "Sᴛᴀʀᴛ ᴍᴇᴅɪᴀ", "startcfg:media"
+	case strings.HasPrefix(action, "start_button_"):
+		title, back = "Sᴛᴀʀᴛ ʙᴜᴛᴛᴏɴ", "startcfg:buttons"
+	}
+	body := "<b><u>" + title + "</u></b>\n\n<i>" + instructions + "</i>"
+	return body, pickerPanelKeyboard(back)
+}
+
+func (a *App) openInput(ctx context.Context, call *CallbackQuery, action, instructions string) {
+	body, keyboard := inputPanel(action, instructions)
+	if !a.editPanel(ctx, call.Message, body, keyboard) {
+		return
+	}
+	a.clearOwnerPrompt(ctx, call.From.ID)
+	a.Store.UpsertUIState(ctx, fmt.Sprintf("prompt:%d", call.From.ID), bson.M{
+		"action":           action,
+		"panel_chat_id":    call.Message.Chat.ID,
+		"panel_message_id": call.Message.MessageID,
+		"updated_at":       time.Now().UTC(),
+	})
+}
+
 func (a *App) handleCfgPrompt(ctx context.Context, call *CallbackQuery, action string) {
-	oldPrompt := a.Store.FindUIState(ctx, fmt.Sprintf("prompt:%d", call.From.ID))
 	prompts := map[string]string{
-		"media":   "<i>Send new media for the links post. Only GIF and picture are supported.</i>",
-		"caption": "<i>Send new caption for the Link Post.</i>",
-		"button":  "<i>Send new button text for the Link Post Button.</i>",
+		"media":   "Send a photo or GIF to include with each new invitation.",
+		"caption": "Send the caption to display with each new invitation.",
+		"button":  "Send a label of 1 to 64 characters for the invitation button.",
 	}
 	_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "", false)
-	prompt, err := a.Bot.SendMessage(ctx, SendMessageParams{
-		ChatID: call.Message.Chat.ID,
-		Text:   prompts[action],
-		ReplyMarkup: &InlineKeyboardMarkup{
-			InlineKeyboard: [][]InlineKeyboardButton{
-				{{Text: smallCapsLabel("Cancel"), CallbackData: "settings"}},
-			},
-		},
-	})
-	if err == nil {
-		now := time.Now().UTC()
-		a.Store.UpsertUIState(ctx, fmt.Sprintf("prompt:%d", call.From.ID), bson.M{
-			"action":                   action,
-			"panel_chat_id":            call.Message.Chat.ID,
-			"panel_message_id":         call.Message.MessageID,
-			"prompt_message_id":        prompt.MessageID,
-			"extra_prompt_message_ids": []int64{},
-			"updated_at":               now,
-		})
-		a.deletePromptMessages(ctx, oldPrompt)
-	}
+	a.openInput(ctx, call, action, prompts[action])
 }
 
 // --- Owner Interactive Input Handler ---
@@ -2597,9 +2616,11 @@ func (a *App) handleOwnerInput(ctx context.Context, msg *Message) {
 		return
 	}
 	bKey := fmt.Sprintf("broadcast:%d", msg.From.ID)
-	if bState := a.Store.FindUIState(ctx, bKey); bState != nil {
+	if bState := a.Store.FindUIState(ctx, bKey); bState != nil && msg.Chat != nil && msg.Chat.ID == bState.ChatID {
 		msgCopy := *msg
-		a.cancelBroadcast(ctx, msg.From.ID, bState.ChatID)
+		if !a.cancelBroadcast(ctx, msg.From.ID, bState.ChatID) {
+			return
+		}
 		if err := a.startBroadcastTask(ctx, &msgCopy, bState.ChatID, msg.From.ID, bState.Pin); err != nil {
 			if sent, sendErr := a.Bot.SendMessage(ctx, SendMessageParams{
 				ChatID: bState.ChatID,
@@ -2608,10 +2629,6 @@ func (a *App) handleOwnerInput(ctx context.Context, msg *Message) {
 				a.trackOwnerPrompt(ctx, msg.From.ID, bState.ChatID, sent.MessageID)
 			}
 			return
-		}
-		a.Store.DeleteUIState(ctx, bKey)
-		if bState.PromptMessageID != 0 {
-			_ = a.Bot.DeleteMessage(ctx, bState.ChatID, bState.PromptMessageID)
 		}
 		if sent, sendErr := a.Bot.SendMessage(ctx, SendMessageParams{
 			ChatID: bState.ChatID,
@@ -2626,7 +2643,7 @@ func (a *App) handleOwnerInput(ctx context.Context, msg *Message) {
 
 	pKey := fmt.Sprintf("prompt:%d", msg.From.ID)
 	pending := a.Store.FindUIState(ctx, pKey)
-	if pending == nil {
+	if pending == nil || msg.Chat == nil || msg.Chat.ID != pending.PanelChatID || pending.Action == "picker_result" {
 		return
 	}
 	action := pending.Action
@@ -2642,34 +2659,16 @@ func (a *App) handleOwnerInput(ctx context.Context, msg *Message) {
 		case action == "start_caption":
 			prompt += "\n\nSend the new /start caption."
 		case action == "start_media":
-			prompt += "\n\nSend one photo or GIF."
+			prompt += "\n\nSend a photo or GIF for the Start page."
 		case action == "caption":
 			prompt += "\n\nSend the new Link Post caption."
 		case action == "button":
 			prompt += "\n\nSend button text (1–64 characters)."
 		case action == "media":
-			prompt += "\n\nSend a photo or GIF."
+			prompt += "\n\nSend a photo or GIF for the invitation post."
 		}
-		cancelCB := "settings"
-		if strings.HasPrefix(action, "start_") {
-			cancelCB = "startcfg:cancel"
-		}
-		retry, err := a.Bot.SendMessage(ctx, SendMessageParams{
-			ChatID: pending.PanelChatID,
-			Text:   fmt.Sprintf("<i>%s</i>", html.EscapeString(prompt)),
-			ReplyMarkup: &InlineKeyboardMarkup{
-				InlineKeyboard: [][]InlineKeyboardButton{
-					{{Text: smallCapsLabel("Cancel"), CallbackData: cancelCB}},
-				},
-			},
-		})
-		if err == nil {
-			a.deletePromptMessages(ctx, pending)
-			a.Store.UpsertUIState(ctx, pKey, bson.M{
-				"prompt_message_id":        retry.MessageID,
-				"extra_prompt_message_ids": []int64{},
-			})
-		}
+		body, keyboard := inputPanel(action, html.EscapeString(prompt))
+		a.editPanel(ctx, &Message{Chat: msg.Chat, MessageID: pending.PanelMessageID}, body, keyboard)
 	}
 
 	if strings.HasPrefix(action, "start_button_text_") {
@@ -2679,22 +2678,14 @@ func (a *App) handleOwnerInput(ctx context.Context, msg *Message) {
 			return
 		}
 		idx := strings.TrimPrefix(action, "start_button_text_")
-		nextPrompt, err := a.Bot.SendMessage(ctx, SendMessageParams{
-			ChatID: pending.PanelChatID,
-			Text:   fmt.Sprintf("<i>Now send the URL for Start Message Button %s.</i>", idx),
-			ReplyMarkup: &InlineKeyboardMarkup{
-				InlineKeyboard: [][]InlineKeyboardButton{
-					{{Text: smallCapsLabel("Cancel"), CallbackData: "startcfg:cancel"}},
-				},
-			},
-		})
-		if err == nil {
+		next := "start_button_url_" + idx
+		body, keyboard := inputPanel(next, fmt.Sprintf("Send the complete http:// or https:// URL for Start button %s.", idx))
+		if a.editPanel(ctx, &Message{Chat: msg.Chat, MessageID: pending.PanelMessageID}, body, keyboard) {
 			a.deletePromptMessages(ctx, pending)
 			a.Store.UpsertUIState(ctx, pKey, bson.M{
-				"button_text":              textVal,
-				"action":                   "start_button_url_" + idx,
-				"prompt_message_id":        nextPrompt.MessageID,
-				"extra_prompt_message_ids": []int64{},
+				"button_text":       textVal,
+				"action":            next,
+				"prompt_message_id": 0,
 			})
 			_ = a.Bot.DeleteMessage(ctx, msg.Chat.ID, msg.MessageID)
 		}
@@ -2710,7 +2701,7 @@ func (a *App) handleOwnerInput(ctx context.Context, msg *Message) {
 			return
 		}
 		if pending.ButtonText == "" {
-			rejectInput("Button text is missing. Cancel and start again.")
+			rejectInput("The button label is missing. Go back and enter it again.")
 			return
 		}
 		if _, updateErr := a.Store.Settings.UpdateOne(ctx, bson.M{"_id": StartConfigID}, bson.M{"$set": bson.M{
@@ -2724,9 +2715,9 @@ func (a *App) handleOwnerInput(ctx context.Context, msg *Message) {
 		a.Store.InvalidateStartConfig()
 
 	case action == "start_caption":
-		val := msg.Text
+		val, entities := msg.Text, msg.Entities
 		if val == "" {
-			val = msg.Caption
+			val, entities = msg.Caption, msg.CaptionEntities
 		}
 		if val == "" {
 			rejectInput("Please send text for the Start caption.")
@@ -2737,11 +2728,15 @@ func (a *App) handleOwnerInput(ctx context.Context, msg *Message) {
 		if startCfg.MediaFileID != nil && *startCfg.MediaFileID != "" {
 			limit = 1024
 		}
-		if telegramHTMLLength(val) > limit {
+		length := telegramHTMLLength(val)
+		if len(entities) != 0 {
+			length = telegramTextLength(val)
+		}
+		if length > limit {
 			rejectInput(fmt.Sprintf("Caption is too long. Telegram allows %d characters here.", limit))
 			return
 		}
-		if _, updateErr := a.Store.Settings.UpdateOne(ctx, bson.M{"_id": StartConfigID}, bson.M{"$set": bson.M{"text": val}}, options.Update().SetUpsert(true)); updateErr != nil {
+		if _, updateErr := a.Store.Settings.UpdateOne(ctx, bson.M{"_id": StartConfigID}, bson.M{"$set": bson.M{"text": val, "entities": rawEntitiesToBSON(entities)}}, options.Update().SetUpsert(true)); updateErr != nil {
 			log.Printf("Could not save Start caption: %v", updateErr)
 			rejectInput("Could not save the Start caption. Please try again.")
 			return
@@ -2866,14 +2861,14 @@ func (a *App) handleOwnerInput(ctx context.Context, msg *Message) {
 		var markup *InlineKeyboardMarkup
 		switch {
 		case action == "start_caption":
-			body = "<b><u>CAPTION</u></b>\n\n<i>✨ Start message caption updated successfully.</i>"
+			body = "<b><u>Cᴀᴘᴛɪᴏɴ</u></b>\n\n<i>✨ The new caption will appear on the Start page for visitors.</i>"
 			markup = startSubmenuKeyboard("caption", cfg)
 		case action == "start_media":
-			body = "<b><u>MEDIA</u></b>\n\n<i>✨ Start message media updated successfully.</i>"
+			body = "<b><u>Mᴇᴅɪᴀ</u></b>\n\n<i>✨ The new media will appear with the Start message.</i>"
 			markup = startSubmenuKeyboard("media", cfg)
 		case strings.HasPrefix(action, "start_button_url_"):
 			idx := strings.TrimPrefix(action, "start_button_url_")
-			body = fmt.Sprintf("<b><u>START BUTTONS</u></b>\n\n<i>✨ Start Message Button %s added successfully.</i>", idx)
+			body = fmt.Sprintf("<b><u>Sᴛᴀʀᴛ ʙᴜᴛᴛᴏɴꜱ</u></b>\n\n<i>✨ Button %s is now available below the Start message.</i>", idx)
 			markup = startButtonsKeyboard(cfg)
 		default:
 			body = startSettingsBody(cfg)
@@ -2891,7 +2886,7 @@ func (a *App) handleOwnerInput(ctx context.Context, msg *Message) {
 			log.Printf("Could not restore start settings panel: %v", err)
 		}
 	} else {
-		body := "<b><u>LINKS POST</u></b>\n\n<i>✨ Links Post settings updated successfully.</i>"
+		body := "<b><u>Lɪɴᴋꜱ ᴘᴏꜱᴛ</u></b>\n\n<i>✨ Your changes will apply to newly generated invite posts.</i>"
 		backCallback := settingsBackCallback(a.Store.FindUIState(ctx, fmt.Sprintf("settings:%d", pending.PanelChatID)))
 		err := a.Bot.EditMessageText(ctx, EditMessageTextParams{
 			ChatID:             pending.PanelChatID,

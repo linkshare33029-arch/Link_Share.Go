@@ -12,7 +12,7 @@ import (
 const (
 	HomePageSize     = 20
 	CommandsPageSize = 6
-	DefaultStartText = "<i>✨ Welcome to <b>{bot_mention}</b>!\n\nChoose an option below to explore the available communities and get a fresh invite link.</i>"
+	DefaultStartText = "<b><u>Wᴇʟᴄᴏᴍᴇ</u></b>\n\n<i>✨ Welcome to <b>{bot_mention}</b>!\n\nChoose an option below to explore the available communities and get a fresh invite link.</i>"
 )
 
 var htmlTagRe = regexp.MustCompile(`<[^>]*>`)
@@ -172,8 +172,8 @@ func startSettingsBody(cfg StartConfig) string {
 		aboutStatus = "Enabled ✅"
 	}
 	return fmt.Sprintf(
-		"<b><u>START MESSAGE</u></b>\n\n"+
-			"<i>Customize your bot's start message using the following options.</i>\n\n"+
+		"<b><u>Sᴛᴀʀᴛ ᴍᴇꜱꜱᴀɢᴇ</u></b>\n\n"+
+			"<i>Choose the caption, media and buttons for the Start page.</i>\n\n"+
 			"<i>Caption: %s</i>\n"+
 			"<i>Media: %s</i>\n"+
 			"<i>About: %s</i>",
@@ -218,9 +218,9 @@ func startSubmenuKeyboard(kind string, cfg StartConfig) *InlineKeyboardMarkup {
 
 func startButtonsBody(cfg StartConfig) string {
 	lines := []string{
-		"<b><u>START BUTTONS</u></b>",
+		"<b><u>Sᴛᴀʀᴛ ʙᴜᴛᴛᴏɴꜱ</u></b>",
 		"",
-		"<i>Customize buttons shown with your start message.</i>",
+		"<i>Choose which buttons appear below the Start message.</i>",
 		"",
 	}
 	for i := 1; i <= 4; i++ {
@@ -382,7 +382,7 @@ func settingsKeyboard(backCallback string) *InlineKeyboardMarkup {
 
 func chatDetailBody(item ChatDoc, deepLink string) string {
 	return fmt.Sprintf(
-		"<b><u>CHAT DETAILS</u></b>\n\n<i>Chat Name: %s\n\nDeeplink: %s</i>",
+		"<b><u>Cʜᴀᴛ ᴅᴇᴛᴀɪʟꜱ</u></b>\n\n<i>Chat: %s\n\nShare this link to send invitations to this chat.\n%s</i>",
 		html.EscapeString(item.Title),
 		html.EscapeString(deepLink),
 	)
@@ -410,11 +410,11 @@ func detailKeyboard(code, backCallback string) *InlineKeyboardMarkup {
 }
 
 func homeText() string {
-	return "<b><u>ADDED CHATS</u></b>\n\n<i>Select any chat for links delivery. A fresh invite link will be created every time.</i>"
+	return "<b><u>Aᴅᴅᴇᴅ ᴄʜᴀᴛꜱ</u></b>\n\n<i>Select a chat to view its link or replace the destination.</i>"
 }
 
 func chatsRootBody() string {
-	return "<b><u>CHATS</u></b>\n\n<i>Manage your saved channels and groups used for invite-link delivery.</i>"
+	return "<b><u>Cʜᴀᴛꜱ</u></b>\n\n<i>Manage your saved channels and groups used for invite-link delivery.</i>"
 }
 
 func chatsRootKeyboard() *InlineKeyboardMarkup {
@@ -452,7 +452,7 @@ func allSettingsBody(botInfo *User) string {
 		botMention = fmt.Sprintf(`<a href="https://t.me/%s">%s</a>`, html.EscapeString(botInfo.Username), botName)
 	}
 	return fmt.Sprintf(
-		"<b><u>SETTINGS</u></b>\n\n<i>✰ Name: %s</i>\n\n<i>Access/Manage Bot using the following options below.</i>",
+		"<b><u>Sᴇᴛᴛɪɴɢꜱ</u></b>\n\n<i>✰ Name: %s</i>\n\n<i>Manage the Start page, saved chats and invite posts.</i>",
 		botMention,
 	)
 }
@@ -495,9 +495,9 @@ func commandsPage(page int) (string, *InlineKeyboardMarkup, int) {
 
 	var lines []string
 	for _, entry := range selected {
-		lines = append(lines, fmt.Sprintf("<b>%s</b> — <i>%s</i>", html.EscapeString(entry.Cmd), html.EscapeString(entry.Desc)))
+		lines = append(lines, fmt.Sprintf("<b>%s</b> — %s", html.EscapeString(entry.Cmd), html.EscapeString(entry.Desc)))
 	}
-	body := fmt.Sprintf("<b><u>OWNER COMMANDS</u></b>\n\n<i>%s</i>\n\n<i>Page %d of %d</i>", strings.Join(lines, "\n"), page+1, total)
+	body := fmt.Sprintf("<b><u>Oᴡɴᴇʀ ᴄᴏᴍᴍᴀɴᴅꜱ</u></b>\n\n<i>%s</i>\n\n<i>Page %d of %d</i>", strings.Join(lines, "\n"), page+1, total)
 
 	rows := make([][]InlineKeyboardButton, 0)
 	var nav []InlineKeyboardButton

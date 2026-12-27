@@ -295,14 +295,14 @@ func TestSendStartPageDisabledAndFallbackBehavior(t *testing.T) {
 		fallbackCalls++
 		w.Header().Set("Content-Type", "application/json")
 		if fallbackCalls == 1 {
-			w.WriteHeader(http.StatusInternalServerError)
-			_, _ = w.Write([]byte(`{"ok":false,"error_code":500,"description":"failed"}`))
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"ok":false,"error_code":400,"description":"failed"}`))
 			return
 		}
 		_, _ = w.Write([]byte(`{"ok":true,"result":{}}`))
 	}))
 	defer fallbackServer.Close()
-	cfg := StartConfig{ID: StartConfigID, Text: "Welcome"}
+	cfg := StartConfig{ID: StartConfigID, Text: "Welcome", MediaType: stringPtrForTest("photo"), MediaFileID: stringPtrForTest("bad-file")}
 	app = NewApp(context.Background(), &Bot{BaseURL: fallbackServer.URL + "/", Client: fallbackServer.Client()}, &Store{startConfig: &cfg}, map[int64]bool{})
 	if !app.sendStartPage(context.Background(), msg) || fallbackCalls != 2 {
 		t.Fatalf("Start page fallback did not retry as text: success/calls=%v/%d", fallbackCalls == 2, fallbackCalls)
@@ -364,7 +364,7 @@ func TestHandleCallbackQueryKeepsPublicAboutAccessible(t *testing.T) {
 	if len(methods) != 2 || methods[0] != "answerCallbackQuery" || methods[1] != "editMessageText" {
 		t.Fatalf("public About callback methods = %#v", methods)
 	}
-	if !strings.Contains(editedText, "<b><i>✨ ᴀʙᴏᴜᴛ ᴍᴇ</i></b>") {
+	if !strings.Contains(editedText, "<b><u>Aʙᴏᴜᴛ ᴍᴇ</u></b>") {
 		t.Fatalf("About callback edited unexpected text: %q", editedText)
 	}
 }
