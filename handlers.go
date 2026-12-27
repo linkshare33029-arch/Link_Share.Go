@@ -1328,7 +1328,7 @@ func (a *App) handleSetCommand(ctx context.Context, msg *Message) {
 	sent, err := a.Bot.SendMessage(ctx, SendMessageParams{
 		ChatID:             chatID,
 		Text:               "<b><u>LINKS POST</u></b>\n\n<i>Customize the caption, media, and button for generated invite posts.</i>",
-		ReplyMarkup:        settingsKeyboard(""),
+		ReplyMarkup:        settingsKeyboard("allsettings:home"),
 		LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
 	})
 	if err != nil {
@@ -1336,7 +1336,7 @@ func (a *App) handleSetCommand(ctx context.Context, msg *Message) {
 	}
 	a.Store.UpsertUIState(ctx, fmt.Sprintf("settings:%d", chatID), bson.M{
 		"message_id":    sent.MessageID,
-		"settings_root": false,
+		"settings_root": true,
 	})
 	a.cancelBroadcast(ctx, ownerID, chatID)
 	a.finishOwnerCommandAfterResponse(ctx, msg, cleanup, ownerMessageRef{ChatID: chatID, MessageID: sent.MessageID})
@@ -1352,7 +1352,7 @@ func (a *App) handleSetStartCommand(ctx context.Context, msg *Message) {
 	sent, err := a.Bot.SendMessage(ctx, SendMessageParams{
 		ChatID:             chatID,
 		Text:               startSettingsBody(cfg),
-		ReplyMarkup:        startSettingsKeyboard(""),
+		ReplyMarkup:        startSettingsKeyboard("allsettings:home"),
 		LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
 	})
 	if err != nil {
@@ -1360,7 +1360,7 @@ func (a *App) handleSetStartCommand(ctx context.Context, msg *Message) {
 	}
 	a.Store.UpsertUIState(ctx, fmt.Sprintf("settings:%d", chatID), bson.M{
 		"message_id":    sent.MessageID,
-		"settings_root": false,
+		"settings_root": true,
 	})
 	a.cancelBroadcast(ctx, ownerID, chatID)
 	a.finishOwnerCommandAfterResponse(ctx, msg, cleanup, ownerMessageRef{ChatID: chatID, MessageID: sent.MessageID})
