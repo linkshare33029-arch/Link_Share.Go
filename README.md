@@ -1,55 +1,40 @@
 # Link-Share Telegram Bot (Go High-Performance Edition)
 
-Go implementation of the Link-Share Telegram bot with MongoDB Atlas persistence, HTTP/2 connection pooling, RAM caching, and Render bandwidth optimization.
+100% feature-parity Go migration of the Link-Share Telegram Bot with MongoDB Atlas persistence, HTTP/2 connection pooling, RAM caching, and Render Free Tier bandwidth optimization.
 
-## Render deployment
+## Render Settings
 
-This repository supports two valid Render deployment modes. Choose the mode that matches how you want to configure a new service.
+- **Runtime:** `Go`
+- **Build Command:** `go build -trimpath -ldflags="-s -w" -o link-share .`
+- **Start Command:** `./link-share`
+- **Environment Variables** (100% identical to the Python version):
+  - `BOT_TOKEN`: Telegram bot token
+  - `OWNER_ID`: one numeric Telegram user ID (or comma-separated IDs)
+  - `OWNER_IDS`: optional comma-separated list of additional owner IDs
+  - `OWNER_ID_2`, `OWNER_ID_3`, etc.: optional numbered owner variables
+  - `URI`: MongoDB Atlas SRV URI
+  - `DB_NAME`: optional; defaults to `link_share`
+  - `WEBHOOK_SECRET`: optional; auto-generated if omitted
 
-### Option A — Leave both command fields empty (Docker runtime)
+## Performance & Behavior Highlights
 
-1. Create a new **Web Service** from this repository.
-2. Select **Docker** as the runtime.
-3. Leave **Dockerfile Path** as `./Dockerfile`.
-4. Leave the **Build Command** and **Docker Command** fields empty.
+- **Zero Idle Bandwidth (Render Free Tier Friendly):** Webhook-only operation; no long-polling fallback, periodic background polling, or TCP keepalive probes. The application makes no periodic outbound requests while idle. The service requires Render's `RENDER_EXTERNAL_URL` and fails fast if it is missing.
+- **In-Memory Deep-Link Lookup & User Tracking:** Active chats, Link Post config, Start config, and seen users are cached in RAM.
+- **Public vs Private Links and Expiry:**
+  - Public chats receive normal single-use links (`member_limit: 1`); private chats receive approval-required join-request links (`creates_join_request: true`).
+  - Both receive a **2-minute lifetime**. The bot never manually revokes a link before Telegram's returned expiry timestamp. It then makes **3 retries at 30-second intervals** after the initial attempt. Retry count, next retry time, and the last error are persisted in MongoDB so a restart does not reset the retry budget.
+  - If all revoke attempts fail, the exact error, chat, and invite are reported to every owner. The database row is retained until all owner reports are delivered, then deleted.
+  - Public/private changes are automatically synced passively from incoming chat updates and asynchronously on deeplink tap.
+- **Bounded Webhook Processing:** 8 workers and a 128-update queue cap memory use. Updates are acknowledged only after queue admission; when full, the service returns `503` so Telegram can retry. Webhook bodies are capped at 256 KiB.
 
-Render builds the included multi-stage Dockerfile and starts the container using its `ENTRYPOINT`. The container compiles the Go application, includes CA certificates for Telegram and MongoDB TLS connections, runs as a non-root user, and listens on Render's injected `PORT` (defaulting to `10000` in the application).
+## Render deployment defaults
 
-### Option B — Supply explicit commands (native Go runtime)
+This repository is a native Go web service. The included `render.yaml` Blueprint matches the existing `Link_Share.Go` Render service so it can be adopted instead of creating a duplicate. After the first Blueprint sync is reviewed and approved, it configures deploys to wait for CI checks and enables the `/health` endpoint for Render health checks.
 
-1. Create a new **Web Service** from this repository.
-2. Select **Go** as the runtime.
-3. Set these commands:
+- Build: `go build -trimpath -ldflags="-s -w" -o link-share .`
+- Start: `./link-share`
 
-   - **Build Command:** `go build -trimpath -ldflags="-s -w" -o link-share .`
-   - **Start Command:** `./link-share`
+The existing Dashboard service also has explicit commands configured. If creating a service manually in the Dashboard, keep these commands or enter equivalent valid commands. Render's public documentation lists runtime-specific example commands but does not promise that blank command fields are auto-detected for every service; do not rely on both fields being blank unless the creation flow explicitly supplies defaults. Custom commands work when they build the binary at the path used by the start command.
 
-The included `render.yaml` uses this native Go configuration. Native Go services should use explicit commands: Render's Blueprint specification requires a build command for non-Docker services and a start command for most services. Do not assume blank command fields are auto-detected for native Go services.
+Required environment variables: `BOT_TOKEN`, `OWNER_IDS` (comma-separated Telegram user IDs), and `URI`. `DB_NAME` is optional and defaults to `link_share`.
 
-Both deployment modes use the same application code and environment variables. Do not combine Docker runtime with native Go build/start commands; Docker builds from the Dockerfile and starts from its ENTRYPOINT.
-
-## Environment variables
-
-- `BOT_TOKEN`: Telegram bot token.
-- `OWNER_IDS`: comma-separated Telegram owner user IDs. The legacy `OWNER_ID` and numbered `OWNER_ID_2`, `OWNER_ID_3`, etc. forms are also accepted.
-- `URI`: MongoDB Atlas SRV URI.
-- `DB_NAME`: optional database name; defaults to `link_share`.
-- `WEBHOOK_SECRET`: optional webhook secret; generated at startup if omitted.
-
-## Performance and behavior
-
-- **Webhook-only operation:** no long-polling fallback, periodic background polling, artificial keep-alive, or periodic outbound requests while idle. The service requires Render's `RENDER_EXTERNAL_URL`.
-- **Bounded webhook processing:** 8 workers and a 128-update queue cap. Updates are acknowledged only after queue admission; a full queue returns `503` so Telegram can retry. Webhook bodies are capped at 256 KiB.
-- **In-memory lookups:** active chats, Link Post configuration, Start configuration, and seen users are cached in RAM.
-- **Invite links:** public chats receive single-use links (`member_limit: 1`); private chats receive approval-required links (`creates_join_request: true`). Links expire after 2 minutes. The bot does not revoke a link before Telegram's returned expiry time. It makes 3 retries at 30-second intervals after the initial attempt, persisting retry state in MongoDB.
-- **Revoke failure reporting:** if all revoke attempts fail, the exact error, chat, and invite are reported to every owner. The database row is retained until all owner reports are delivered, then deleted.
-- **Chat visibility changes:** public/private changes are synced passively from incoming chat updates and asynchronously when a deeplink is used.
-- **Media preservation:** the bot reuses Telegram File IDs instead of downloading and re-uploading stored media.
-
-## Render Blueprint
-
-The included `render.yaml` is the native Go deployment profile for the existing `Link_Share.Go` service. It includes the Singapore region, health check endpoint, environment variable declarations, and CI-gated deploy behavior. The first Blueprint sync must be reviewed and approved in the Render Dashboard before Blueprint-managed settings take effect.
-
-## CI checks
-
-GitHub Actions verifies Go module consistency and formatting, runs the full test suite with race detection and shuffled order, benchmarks hot paths, enforces minimum coverage, and runs `go vet`.
