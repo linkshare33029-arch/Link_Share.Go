@@ -2307,6 +2307,15 @@ func (a *App) processChatSelection(ctx context.Context, msg *Message, chatID int
 			a.restorePickerPanel(ctx, msg.From.ID, state, true, "Could not add the chat: The chat selected for replacement could not be found.", "")
 			return
 		}
+		// Selecting the current destination is a no-op. Check this before
+		// touching its active invite links so a harmless re-selection never
+		// revokes links that are still valid.
+		if target.ChatID == chatID {
+			a.Store.DeleteUIState(ctx, key)
+			a.restorePickerPanel(ctx, msg.From.ID, state, true, "This is already the current destination. No changes were made.", "")
+			return
+		}
+
 		var existing ChatDoc
 		existingErr := a.Store.Chats.FindOne(ctx, bson.M{"chat_id": chatID, "active": true}).Decode(&existing)
 		if existingErr == nil && existing.ID != target.ID {
@@ -2361,11 +2370,6 @@ func (a *App) processChatSelection(ctx context.Context, msg *Message, chatID int
 			return
 		}
 
-		if target.ChatID == chatID {
-			a.Store.DeleteUIState(ctx, key)
-			a.restorePickerPanel(ctx, msg.From.ID, state, true, "This is already the current destination. No changes were made.", "")
-			return
-		}
 		now := time.Now().UTC()
 		updateResult, updateErr := a.Store.Chats.UpdateOne(ctx, bson.M{"_id": target.ID, "active": true}, bson.M{
 			"$set": bson.M{
@@ -2395,13 +2399,19 @@ func (a *App) processChatSelection(ctx context.Context, msg *Message, chatID int
 		linkCode = target.Code
 	} else {
 		var existing ChatDoc
-		if err := a.Store.Chats.FindOne(ctx, bson.M{"chat_id": chatID, "active": true}).Decode(&existing); err == nil {
+		existingErr := a.Store.Chats.FindOne(ctx, bson.M{"chat_id": chatID, "active": true}).Decode(&existing)
+		if existingErr == nil {
 			a.Store.DeleteUIState(ctx, key)
 			exTitle := existing.Title
 			if exTitle == "" {
 				exTitle = strconv.FormatInt(chatID, 10)
 			}
 			a.restorePickerPanel(ctx, msg.From.ID, state, true, fmt.Sprintf("This chat has already been added: %s", html.EscapeString(exTitle)), "")
+			return
+		}
+		if !errors.Is(existingErr, mongo.ErrNoDocuments) {
+			a.Store.DeleteUIState(ctx, key)
+			a.restorePickerPanel(ctx, msg.From.ID, state, true, fmt.Sprintf("Could not add the chat: Could not verify whether the destination already exists. %s", html.EscapeString(truncateRunes(existingErr.Error(), 250))), "")
 			return
 		}
 		code, err := randomDeepCode(25)
