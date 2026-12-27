@@ -215,7 +215,7 @@ func TestSmallCapsLabelPreservesUnsupportedCharacters(t *testing.T) {
 func TestDefaultStartAndAboutPanelsUseRequiredFormatting(t *testing.T) {
 	bot := &User{ID: 7, FirstName: "<Bot>", Username: "example_bot"}
 	start := renderStartText(StartConfig{}, bot, nil)
-	if !strings.Contains(start, "<b><u>WELCOME TO ") || !strings.Contains(start, "</u></b>\n\n<i>") {
+	if !strings.Contains(start, "<i>✨ Welcome to <b>") || !strings.Contains(start, "</b>!\n\nChoose an option") {
 		t.Fatalf("default Start text is missing the required heading/body formatting: %s", start)
 	}
 	if strings.Contains(start, "<Bot>") {
@@ -223,8 +223,8 @@ func TestDefaultStartAndAboutPanelsUseRequiredFormatting(t *testing.T) {
 	}
 
 	about := renderAbout(bot)
-	if !strings.Contains(about, "<b><u>ABOUT ME</u></b>\n\n<i>") ||
-		!strings.Contains(about, "<b><u>INFORMATION</u></b>\n<i>") {
+	if !strings.Contains(about, "<b><i>✨ ᴀʙᴏᴜᴛ ᴍᴇ</i></b>\n\n<i>") ||
+		!strings.Contains(about, "<b>✦ ɪɴғᴏʀᴍᴀᴛɪᴏɴ</b>\n<b>") {
 		t.Fatalf("About text is missing the required heading/body formatting: %s", about)
 	}
 	if strings.Contains(about, "<Bot>") {
@@ -376,14 +376,17 @@ func TestHomePanelRefreshAndRestoreStateRules(t *testing.T) {
 
 func TestPickerReplyKeyboardUsesRequiredChatRightsAndRequestIDs(t *testing.T) {
 	keyboard, channelRequestID, groupRequestID := pickerReplyKeyboard()
-	if keyboard == nil || len(keyboard.Keyboard) != 1 || len(keyboard.Keyboard[0]) != 2 {
-		t.Fatalf("picker keyboard must contain exactly two buttons: %#v", keyboard)
+	if keyboard == nil || len(keyboard.Keyboard) != 2 || len(keyboard.Keyboard[0]) != 2 || len(keyboard.Keyboard[1]) != 1 {
+		t.Fatalf("picker keyboard must contain Channel, Group and a separate Back row: %#v", keyboard)
 	}
-	if !keyboard.ResizeKeyboard || !keyboard.OneTimeKeyboard {
-		t.Fatal("picker keyboard must resize and be one-time")
+	if !keyboard.ResizeKeyboard || keyboard.OneTimeKeyboard {
+		t.Fatal("picker keyboard must resize and remain visible until selection or Back")
 	}
 	channel := keyboard.Keyboard[0][0]
 	group := keyboard.Keyboard[0][1]
+	if keyboard.Keyboard[1][0].Text != pickerBackText || keyboard.Keyboard[1][0].RequestChat != nil {
+		t.Fatalf("picker keyboard must include a normal Back button: %#v", keyboard.Keyboard[1][0])
+	}
 	if channel.Text != "Cʜᴀɴɴᴇʟ" || group.Text != "Gʀᴏᴜᴘ" {
 		t.Fatalf("picker labels = %q, %q", channel.Text, group.Text)
 	}
