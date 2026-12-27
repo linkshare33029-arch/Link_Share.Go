@@ -364,7 +364,7 @@ func TestHandleCallbackQueryKeepsPublicAboutAccessible(t *testing.T) {
 	if len(methods) != 2 || methods[0] != "answerCallbackQuery" || methods[1] != "editMessageText" {
 		t.Fatalf("public About callback methods = %#v", methods)
 	}
-	if !strings.Contains(editedText, "<b><u>ABOUT ME</u></b>") {
+	if !strings.Contains(editedText, "<b><i>✨ ᴀʙᴏᴜᴛ ᴍᴇ</i></b>") {
 		t.Fatalf("About callback edited unexpected text: %q", editedText)
 	}
 }
