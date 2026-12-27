@@ -599,17 +599,22 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 				revokeErr := a.Bot.RevokeChatInviteLink(ctx, chatDoc.ChatID, invite.InviteLink)
 				if revokeErr != nil && !inviteAlreadyInactive(revokeErr) {
 					log.Printf("CRITICAL: could not persist or revoke undelivered invite for chat %d (invite %s): %v", chatDoc.ChatID, invite.InviteLink, revokeErr)
-					if msg.From != nil && a.isOwner(msg.From.ID) {
-						_, _ = a.Bot.SendMessage(ctx, SendMessageParams{
-							ChatID: msg.Chat.ID,
-							Text: fmt.Sprintf(
-								"<i>⚠️ An undelivered invite could not be safely tracked or revoked.\n\nChat: %s\nInvite: <code>%s</code>\nError: <code>%s</code></i>",
-								html.EscapeString(chatTitle),
-								html.EscapeString(invite.InviteLink),
-								html.EscapeString(revokeErr.Error()),
-							),
-						})
+					details := fmt.Sprintf(
+						"<i>⚠️ An undelivered invite could not be safely tracked or revoked.\n\nChat: %s\nInvite: <code>%s</code>\nError: <code>%s</code></i>",
+						html.EscapeString(chatTitle),
+						html.EscapeString(invite.InviteLink),
+						html.EscapeString(revokeErr.Error()),
+					)
+					notifyCtx, notifyCancel := context.WithTimeout(a.RootCtx, 10*time.Second)
+					for ownerID := range a.OwnerIDs {
+						if _, notifyErr := a.Bot.SendMessage(notifyCtx, SendMessageParams{
+							ChatID: ownerID,
+							Text:   details,
+						}); notifyErr != nil {
+							log.Printf("Could not notify owner %d about untracked invite %s: %v", ownerID, invite.InviteLink, notifyErr)
+						}
 					}
+					notifyCancel()
 				}
 			} else {
 				a.scheduleExpiry(record)
