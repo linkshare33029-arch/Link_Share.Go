@@ -112,8 +112,11 @@ func TestChatPickerTarget(t *testing.T) {
 
 func TestPickerReplyKeyboardFilters(t *testing.T) {
 	keyboard, _, _ := pickerReplyKeyboard()
-	if len(keyboard.Keyboard) != 1 || len(keyboard.Keyboard[0]) != 2 {
-		t.Fatalf("expected exactly one row with two chat options, got %#v", keyboard.Keyboard)
+	if len(keyboard.Keyboard) != 2 || len(keyboard.Keyboard[0]) != 2 || len(keyboard.Keyboard[1]) != 1 {
+		t.Fatalf("expected a chat-options row and a Back row, got %#v", keyboard.Keyboard)
+	}
+	if keyboard.Keyboard[1][0].Text != pickerBackText || keyboard.Keyboard[1][0].RequestChat != nil {
+		t.Fatalf("expected a normal Back button in the second row, got %#v", keyboard.Keyboard[1][0])
 	}
 	wantLabels := []string{"Cʜᴀɴɴᴇʟ", "Gʀᴏᴜᴘ"}
 	wantChannels := []bool{true, false}
