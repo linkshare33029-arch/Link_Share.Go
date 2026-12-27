@@ -461,6 +461,7 @@ func (a *App) sendStartPage(ctx context.Context, msg *Message) bool {
 }
 
 func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) {
+	started := time.Now()
 	protectContent := !a.isOwner(msg.From.ID)
 	post := a.Store.cachedLinkPost()
 	var loading chan *linkPost
@@ -543,6 +544,7 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 		return
 	}
 
+	inviteReady := time.Now()
 	chatTitle := chatDoc.Title
 	if chatTitle == "" {
 		chatTitle = strconv.FormatInt(chatDoc.ChatID, 10)
@@ -571,6 +573,9 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 		post = <-loading
 	}
 	delivered, sendErr := post.send(ctx, a.Bot, msg.Chat.ID, invite.InviteLink, protectContent)
+	if sendErr == nil {
+		linkStats.record(inviteReady.Sub(started), time.Since(started))
+	}
 
 	if sendErr != nil {
 		log.Printf("Link-post delivery failed for chat %d: %v", chatDoc.ChatID, sendErr)
@@ -781,7 +786,10 @@ func inviteAlreadyInactive(err error) bool {
 }
 
 func (a *App) revokeRecord(ctx context.Context, rec *IssuedLink) bool {
+	started := time.Now()
 	err := a.Bot.RevokeChatInviteLink(ctx, rec.ChatID, rec.InviteLink)
+	revokeTime.Add(time.Since(started).Microseconds())
+	revokeCalls.Add(1)
 	if err != nil {
 		if !inviteAlreadyInactive(err) {
 			rec.LastRevokeError = err.Error()
@@ -789,6 +797,11 @@ func (a *App) revokeRecord(ctx context.Context, rec *IssuedLink) bool {
 			return false
 		}
 		log.Printf("Invite is already inactive: %v", err)
+	}
+	// Removing the pending record is itself the durable completion marker.
+	// If the delete fails, fall back to marking it inactive for recovery.
+	if _, err := a.Store.Issued.DeleteOne(ctx, bson.M{"_id": rec.ID}); err == nil {
+		return true
 	}
 	now := time.Now().UTC()
 	if _, updateErr := a.Store.Issued.UpdateOne(ctx, bson.M{"_id": rec.ID}, bson.M{
@@ -891,8 +904,11 @@ func (a *App) expireOneLink(taskCtx context.Context, key string, rec IssuedLink)
 			})
 			return err
 		})
-		if latest.Revoked || a.revokeRecord(revokeCtx, &latest) {
+		if latest.Revoked {
 			_, _ = a.Store.Issued.DeleteOne(taskCtx, bson.M{"_id": rec.ID})
+			return
+		}
+		if a.revokeRecord(revokeCtx, &latest) {
 			return
 		}
 		if latest.LastRevokeError != "" {
@@ -2432,7 +2448,6 @@ func (a *App) processChatSelection(ctx context.Context, msg *Message, chatID int
 				failedDetails = append(failedDetails, fmt.Sprintf("%s: %s", rec.InviteLink, reason))
 			} else {
 				a.cancelExpiryTask(rec.ID.Hex())
-				_, _ = a.Store.Issued.DeleteOne(ctx, bson.M{"_id": rec.ID})
 			}
 		}
 		if cursorErr := cur.Err(); cursorErr != nil {

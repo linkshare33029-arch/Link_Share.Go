@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"strconv"
 	"strings"
 	"sync"
@@ -283,6 +284,7 @@ func NewStore(ctx context.Context, uri, dbName string) (*Store, error) {
 		ApplyURI(uri).
 		SetServerSelectionTimeout(20 * time.Second).
 		SetConnectTimeout(20 * time.Second).
+		SetDialer(measureDial(&net.Dialer{Timeout: 20 * time.Second}, &mongoBytes)).
 		SetMaxPoolSize(20)
 
 	client, err := mongo.Connect(ctx, opts)
@@ -368,9 +370,18 @@ func (s *Store) init(ctx context.Context) error {
 	if err := s.ReloadChatsCache(ctx); err != nil {
 		return err
 	}
-	_, _ = s.GetPostConfig(ctx)
-	_, _ = s.GetStartConfig(ctx)
+	var warm sync.WaitGroup
+	warm.Add(2)
+	go func() {
+		defer warm.Done()
+		_, _ = s.GetPostConfig(ctx)
+	}()
+	go func() {
+		defer warm.Done()
+		_, _ = s.GetStartConfig(ctx)
+	}()
 	s.warmUsersCache(ctx)
+	warm.Wait()
 	return nil
 }
 
@@ -402,41 +413,25 @@ func (s *Store) TrackUserAsync(userID int64) {
 		return
 	}
 	go func(uid int64) {
+		s.userWriteMu.Lock()
+		defer s.userWriteMu.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		value := strconv.FormatInt(uid, 10)
+		// Preserve the existing CSV document and atomic cross-instance dedup.
+		// Match a whole numeric ID without allocating an array of every user.
+		current := bson.M{"$ifNull": bson.A{"$id", ""}}
+		exists := bson.M{"$regexMatch": bson.M{
+			"input": current,
+			"regex": `(^|,)\s*` + value + `\s*(,|$)`,
+		}}
+		appendID := bson.M{"$cond": bson.A{
+			bson.M{"$eq": bson.A{current, ""}}, value,
+			bson.M{"$concat": bson.A{current, ", ", value}},
+		}}
 		pipeline := mongo.Pipeline{
-			{{Key: "$set", Value: bson.M{
-				"id": bson.M{
-					"$let": bson.M{
-						"vars": bson.M{
-							"current": bson.M{"$ifNull": bson.A{"$id", ""}},
-							"new_id":  value,
-							"ids": bson.M{"$map": bson.M{
-								"input": bson.M{"$split": bson.A{bson.M{"$ifNull": bson.A{"$id", ""}}, ","}},
-								"as":    "id",
-								"in":    bson.M{"$trim": bson.M{"input": "$$id"}},
-							}},
-						},
-						"in": bson.M{
-							"$cond": bson.A{
-								bson.M{"$in": bson.A{"$$new_id", "$$ids"}},
-								"$$current",
-								bson.M{
-									"$cond": bson.A{
-										bson.M{"$eq": bson.A{"$$current", ""}},
-										"$$new_id",
-										bson.M{"$concat": bson.A{"$$current", ", ", "$$new_id"}},
-									},
-								},
-							},
-						},
-					},
-				},
-			}}},
+			{{Key: "$set", Value: bson.M{"id": bson.M{"$cond": bson.A{exists, current, appendID}}}}},
 		}
-		s.userWriteMu.Lock()
-		defer s.userWriteMu.Unlock()
 		if _, err := s.Users.UpdateOne(ctx, bson.M{"_id": "all"}, pipeline, options.Update().SetUpsert(true)); err != nil {
 			log.Printf("Could not add Telegram user %d to users collection: %v", uid, err)
 			s.seenUsers.Delete(uid)

@@ -58,7 +58,7 @@ func newTelegramDialer() *net.Dialer {
 func NewBot(token string) *Bot {
 	transport := &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
-		DialContext:           newTelegramDialer().DialContext,
+		DialContext:           measureDial(newTelegramDialer(), &telegramBytes).DialContext,
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          200,
 		MaxIdleConnsPerHost:   100,
@@ -485,14 +485,25 @@ func (b *Bot) SendMessage(ctx context.Context, p SendMessageParams) (*Message, e
 	if p.ParseMode == "" && len(p.Entities) == 0 {
 		p.ParseMode = "HTML"
 	}
+	return b.sentMessage(ctx, "sendMessage", p, p.ChatID, p.ReplyMarkup, false)
+}
+
+// Link delivery only needs the ID for cleanup, even for a large media response.
+func (b *Bot) sentMessage(ctx context.Context, method string, params any, chatID int64, markup any, idOnly bool) (*Message, error) {
 	var msg Message
-	if err := b.call(ctx, "sendMessage", p, &msg); err != nil {
+	if idOnly {
+		var result MessageIDResp
+		if err := b.call(ctx, method, params, &result); err != nil {
+			return nil, err
+		}
+		msg.MessageID = result.MessageID
+	} else if err := b.call(ctx, method, params, &msg); err != nil {
 		return nil, err
 	}
 	if msg.MessageID <= 0 {
 		return nil, fmt.Errorf("telegram did not confirm the sent message ID")
 	}
-	rememberPanel(ctx, p.ChatID, msg.MessageID, p.ReplyMarkup)
+	rememberPanel(ctx, chatID, msg.MessageID, markup)
 	return &msg, nil
 }
 
@@ -511,30 +522,14 @@ func (b *Bot) SendPhoto(ctx context.Context, p SendMediaParams) (*Message, error
 	if p.ParseMode == "" && len(p.CaptionEntities) == 0 && p.Caption != "" {
 		p.ParseMode = "HTML"
 	}
-	var msg Message
-	if err := b.call(ctx, "sendPhoto", p, &msg); err != nil {
-		return nil, err
-	}
-	if msg.MessageID <= 0 {
-		return nil, fmt.Errorf("telegram did not confirm the sent message ID")
-	}
-	rememberPanel(ctx, p.ChatID, msg.MessageID, p.ReplyMarkup)
-	return &msg, nil
+	return b.sentMessage(ctx, "sendPhoto", p, p.ChatID, p.ReplyMarkup, false)
 }
 
 func (b *Bot) SendAnimation(ctx context.Context, p SendMediaParams) (*Message, error) {
 	if p.ParseMode == "" && len(p.CaptionEntities) == 0 && p.Caption != "" {
 		p.ParseMode = "HTML"
 	}
-	var msg Message
-	if err := b.call(ctx, "sendAnimation", p, &msg); err != nil {
-		return nil, err
-	}
-	if msg.MessageID <= 0 {
-		return nil, fmt.Errorf("telegram did not confirm the sent message ID")
-	}
-	rememberPanel(ctx, p.ChatID, msg.MessageID, p.ReplyMarkup)
-	return &msg, nil
+	return b.sentMessage(ctx, "sendAnimation", p, p.ChatID, p.ReplyMarkup, false)
 }
 
 type EditMessageTextParams struct {

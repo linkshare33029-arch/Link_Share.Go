@@ -63,15 +63,17 @@ func (post *linkPost) send(ctx context.Context, bot *Bot, chatID int64, invite s
 			params.CaptionEntities = post.entities
 			params.ReplyMarkup = markup
 		}
-		var media *Message
-		var err error
+		if params.Caption != "" && len(params.CaptionEntities) == 0 {
+			params.ParseMode = "HTML"
+		}
+		method := "sendPhoto"
 		if post.mediaType == "photo" {
 			params.Photo = post.fileID
-			media, err = bot.SendPhoto(ctx, params)
 		} else {
 			params.Animation = post.fileID
-			media, err = bot.SendAnimation(ctx, params)
+			method = "sendAnimation"
 		}
+		media, err := bot.sentMessage(ctx, method, params, chatID, params.ReplyMarkup, true)
 		if err != nil {
 			return nil, err
 		}
@@ -80,14 +82,18 @@ func (post *linkPost) send(ctx context.Context, bot *Bot, chatID int64, invite s
 			return delivered, nil
 		}
 	}
-	msg, err := bot.SendMessage(ctx, SendMessageParams{
+	params := SendMessageParams{
 		ChatID:             chatID,
 		Text:               post.caption,
 		Entities:           post.entities,
 		ReplyMarkup:        markup,
 		LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
 		ProtectContent:     protect,
-	})
+	}
+	if len(params.Entities) == 0 {
+		params.ParseMode = "HTML"
+	}
+	msg, err := bot.sentMessage(ctx, "sendMessage", params, chatID, markup, true)
 	if err != nil {
 		return delivered, err
 	}

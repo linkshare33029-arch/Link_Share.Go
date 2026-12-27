@@ -99,6 +99,7 @@ type updateWindow struct {
 	pending map[int64][]Update
 	waiting int
 	onAdmit func(Update)
+	queued  map[int64]chan struct{}
 }
 
 func (u Update) actorID() int64 {
@@ -152,6 +153,9 @@ func (w *updateWindow) enqueue(ctx context.Context, queue chan<- Update, update 
 		}
 	}
 	w.seen[update.UpdateID] = true
+	if w.queued != nil {
+		w.queued[update.UpdateID] = make(chan struct{})
+	}
 	fresh = true
 	return true
 }
@@ -234,11 +238,22 @@ func main() {
 		dbName = "link_share"
 	}
 
-	rootCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	signals, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	rootCtx, cancelRoot := context.WithCancel(context.Background())
+	defer cancelRoot()
+	stopStartup := context.AfterFunc(signals, cancelRoot)
 
 	bot := NewBot(botToken)
 	startupCtx, cancelStartup := context.WithCancel(rootCtx)
+	// Telegram and Atlas handshakes are independent on a cold start.
+	var store *Store
+	var storeErr error
+	storeReady := make(chan struct{})
+	go func() {
+		defer close(storeReady)
+		store, storeErr = NewStore(startupCtx, mongoURI, dbName)
+	}()
 	me, err := bot.GetMe(startupCtx)
 	if err != nil {
 		cancelStartup()
@@ -246,40 +261,8 @@ func main() {
 	}
 	bot.Me = me
 
-	// Set default administrator rights identical to Python bot.
-	inviteRights := ChatAdministratorRights{
-		CanInviteUsers: true,
-	}
-	_ = bot.SetMyDefaultAdministratorRights(startupCtx, inviteRights, false)
-	_ = bot.SetMyDefaultAdministratorRights(startupCtx, inviteRights, true)
-
-	// Register public and owner command menus.
-	_ = bot.SetMyCommands(startupCtx, []BotCommand{
-		{Command: "start", Description: "Start the Adventure ✨"},
-	}, nil)
-
-	ownerCommands := []BotCommand{
-		{Command: "start", Description: "Start the Adventure ✨"},
-		{Command: "owner", Description: "Open the owner panel"},
-		{Command: "admin", Description: "Open the owner panel"},
-		{Command: "settings", Description: "Open all bot settings"},
-		{Command: "set", Description: "Configure Links Post"},
-		{Command: "setstart", Description: "Configure Start Post & About"},
-		{Command: "broadcast", Description: "Broadcast a message to all users"},
-		{Command: "pbroadcast", Description: "Broadcast and pin a message for all users"},
-		{Command: "all_info", Description: "List saved chats, IDs and full deep links"},
-		{Command: "commands", Description: "Show Owner Commands"},
-		{Command: "cancel", Description: "Cancel the active broadcast task"},
-	}
-	for ownerID := range ownerIDs {
-		_ = bot.SetMyCommands(startupCtx, ownerCommands, BotCommandScopeChat{
-			Type:   "chat",
-			ChatID: ownerID,
-		})
-	}
-	log.Printf("Bot command menus registered: public=/start; owner chats=%d", len(ownerIDs))
-
-	store, err := NewStore(startupCtx, mongoURI, dbName)
+	<-storeReady
+	err = storeErr
 	if err != nil {
 		cancelStartup()
 		log.Fatalf("MongoDB init failed: %v", err)
@@ -314,11 +297,12 @@ func main() {
 	}
 
 	mux := http.NewServeMux()
+	health := &healthCache{}
 	healthHandler := func(w http.ResponseWriter, r *http.Request) {
 		pCtx, pCancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer pCancel()
 		w.Header().Set("Content-Type", "application/json")
-		if err := store.Client.Ping(pCtx, nil); err != nil {
+		if err := health.check(pCtx, func(ctx context.Context) error { return store.Client.Ping(ctx, nil) }); err != nil {
 			log.Printf("Health check database ping failed: %v", err)
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = w.Write([]byte(`{"status":"degraded","service":"Link-Share"}`))
@@ -335,9 +319,10 @@ func main() {
 	}
 
 	updateQueue := make(chan Update, webhookQueueCapacity)
-	updates := updateWindow{onAdmit: app.interruptOnCancel}
+	updates := updateWindow{onAdmit: app.interruptOnCancel, queued: make(map[int64]chan struct{})}
 	workersDone := startUpdateWorkers(rootCtx, updateQueue, webhookUpdateWorkers, func(update Update) {
 		for {
+			updates.claim(update.UpdateID)
 			app.handleUpdate(update)
 			next, ok := updates.complete(update.UpdateID)
 			if !ok || rootCtx.Err() != nil {
@@ -364,7 +349,7 @@ func main() {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
-		if !updates.enqueue(rootCtx, updateQueue, update) {
+		if !updates.enqueue(signals, updateQueue, update) || !updates.awaitClaim(r.Context(), rootCtx, update.UpdateID) {
 			http.Error(w, "temporarily busy", http.StatusServiceUnavailable)
 			return
 		}
@@ -395,10 +380,57 @@ func main() {
 	whCancel()
 	log.Printf("Webhook active for @%s at %s with %d workers and queue capacity %d", me.Username, webhookURL, webhookUpdateWorkers, webhookQueueCapacity)
 
-	<-rootCtx.Done()
-	log.Println("Shutting down gracefully...")
-	shCtx, shCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	stopStartup()
+	go registerMenus(rootCtx, bot, ownerIDs)
+	<-signals.Done()
+	log.Println("Draining webhook workers...")
+	shCtx, shCancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer shCancel()
-	_ = srv.Shutdown(shCtx)
+	shutdownErr := srv.Shutdown(shCtx)
+	// No further admissions once all HTTP handlers exit. On a timeout,
+	// cancel instead of closing a channel that could still have senders.
+	if shutdownErr == nil {
+		close(updateQueue)
+	} else {
+		cancelRoot()
+	}
+	stopDrain := context.AfterFunc(shCtx, cancelRoot)
 	workersDone.Wait()
+	stopDrain()
+	cancelRoot()
+}
+
+func registerMenus(startupCtx context.Context, bot *Bot, ownerIDs map[int64]bool) {
+	// Set default administrator rights identical to Python bot.
+	inviteRights := ChatAdministratorRights{
+		CanInviteUsers: true,
+	}
+	_ = bot.SetMyDefaultAdministratorRights(startupCtx, inviteRights, false)
+	_ = bot.SetMyDefaultAdministratorRights(startupCtx, inviteRights, true)
+
+	// Register public and owner command menus.
+	_ = bot.SetMyCommands(startupCtx, []BotCommand{
+		{Command: "start", Description: "Start the Adventure ✨"},
+	}, nil)
+
+	ownerCommands := []BotCommand{
+		{Command: "start", Description: "Start the Adventure ✨"},
+		{Command: "owner", Description: "Open the owner panel"},
+		{Command: "admin", Description: "Open the owner panel"},
+		{Command: "settings", Description: "Open all bot settings"},
+		{Command: "set", Description: "Configure Links Post"},
+		{Command: "setstart", Description: "Configure Start Post & About"},
+		{Command: "broadcast", Description: "Broadcast a message to all users"},
+		{Command: "pbroadcast", Description: "Broadcast and pin a message for all users"},
+		{Command: "all_info", Description: "List saved chats, IDs and full deep links"},
+		{Command: "commands", Description: "Show Owner Commands"},
+		{Command: "cancel", Description: "Cancel the active broadcast task"},
+	}
+	for ownerID := range ownerIDs {
+		_ = bot.SetMyCommands(startupCtx, ownerCommands, BotCommandScopeChat{
+			Type:   "chat",
+			ChatID: ownerID,
+		})
+	}
+	log.Printf("Bot command menus registered: public=/start; owner chats=%d", len(ownerIDs))
 }

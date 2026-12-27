@@ -86,17 +86,7 @@ func TestExpireOneLinkRevokesAndDeletesExpiredRecord(t *testing.T) {
 	mt.Run("expired link", func(mt *mtest.T) {
 		id := primitive.NewObjectID()
 		expiresAt := time.Now().Add(-time.Second).UTC()
-		mt.AddMockResponses(
-			mtest.CreateCursorResponse(0, "test.issued_links", mtest.FirstBatch, bson.D{
-				{Key: "_id", Value: id},
-				{Key: "invite_link", Value: "https://t.me/+expired"},
-				{Key: "chat_id", Value: int64(-100123)},
-				{Key: "expires_at", Value: expiresAt},
-				{Key: "revoked", Value: false},
-			}),
-			mtest.CreateSuccessResponse(),
-			mtest.CreateSuccessResponse(),
-		)
+		mt.AddMockResponses(mtest.CreateSuccessResponse(bson.E{Key: "n", Value: 1}))
 		var apiCalls int
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			apiCalls++
@@ -113,6 +103,10 @@ func TestExpireOneLinkRevokesAndDeletesExpiredRecord(t *testing.T) {
 		}
 		record := IssuedLink{ID: id, ExpiresAt: expiresAt, ChatID: -100123, InviteLink: "https://t.me/+expired"}
 		app.expireOneLink(context.Background(), id.Hex(), record)
+		events := mt.GetAllStartedEvents()
+		if len(events) != 1 || events[0].CommandName != "delete" {
+			t.Fatal("expected a single delete after confirmed revocation")
+		}
 		if apiCalls != 1 {
 			t.Fatalf("Telegram revoke calls = %d, want 1", apiCalls)
 		}
