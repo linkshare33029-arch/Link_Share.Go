@@ -1983,6 +1983,11 @@ func (a *App) handleAddMenu(ctx context.Context, call *CallbackQuery) {
 		ReplyMarkup: keyboard,
 	})
 	if err != nil {
+		log.Printf("Could not send Add Chat picker keyboard to owner %d: %v", call.From.ID, err)
+		_, _ = a.Bot.SendMessage(ctx, SendMessageParams{
+			ChatID: call.Message.Chat.ID,
+			Text:   "<i>Could not open the chat picker. Please try Add again. Error: " + html.EscapeString(truncateRunes(err.Error(), 250)) + "</i>",
+		})
 		return
 	}
 	a.Store.UpsertUIState(ctx, fmt.Sprintf("picker:%d", call.From.ID), bson.M{
@@ -2029,6 +2034,11 @@ func (a *App) handleReplaceMenu(ctx context.Context, call *CallbackQuery, code s
 		ReplyMarkup: keyboard,
 	})
 	if err != nil {
+		log.Printf("Could not send Replace Chat picker keyboard to owner %d: %v", call.From.ID, err)
+		_, _ = a.Bot.SendMessage(ctx, SendMessageParams{
+			ChatID: call.Message.Chat.ID,
+			Text:   "<i>Could not open the chat picker. Please try Replace again. Error: " + html.EscapeString(truncateRunes(err.Error(), 250)) + "</i>",
+		})
 		return
 	}
 	a.Store.UpsertUIState(ctx, fmt.Sprintf("picker:%d", call.From.ID), bson.M{
