@@ -181,3 +181,79 @@ func BenchmarkCachedChatPage10000(b *testing.B) {
 		_ = store.chatKeyboard(i%500, "allsettings:chats", false)
 	}
 }
+
+func TestPinRecoveryDoesNotCopyAgain(t *testing.T) {
+	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
+	mt.Run("resume only pin", func(mt *mtest.T) {
+		for i := 0; i < 4; i++ {
+			mt.AddMockResponses(mtest.CreateSuccessResponse(bson.E{Key: "n", Value: 1}, bson.E{Key: "nModified", Value: 1}))
+		}
+		var pins, copies atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/pinChatMessage":
+				pins.Add(1)
+				_, _ = w.Write([]byte(`{"ok":true,"result":true}`))
+			case "/sendMessage":
+				_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":9}}`))
+			default:
+				copies.Add(1)
+				t.Errorf("unexpected operation %s", r.URL.Path)
+			}
+		}))
+		defer server.Close()
+		app := NewApp(context.Background(), &Bot{Client: server.Client(), BaseURL: server.URL + "/"}, &Store{BroadcastTasks: mt.Coll, UIState: mt.Coll}, map[int64]bool{7: true})
+		past := time.Now().Add(-time.Second)
+		app.runBroadcast(context.Background(), BroadcastTaskDoc{
+			ID: "pin", OwnerID: 7, ChatID: 7, Status: "flood_wait", RetryAt: &past,
+			RecipientIDs: []int64{22, 33}, NextIndex: 1, CurrentUserID: 33, Operation: "pin",
+			Pin: true, CurrentMessageID: 45, Delivered: 2,
+		})
+		if pins.Load() != 1 || copies.Load() != 0 {
+			t.Fatal("pin recovery must never resend the source")
+		}
+	})
+}
+
+func TestInterruptPersistsCancellationBeforeUI(t *testing.T) {
+	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
+	mt.Run("pending flood", func(mt *mtest.T) {
+		mt.AddMockResponses(mtest.CreateSuccessResponse(bson.E{Key: "n", Value: 1}, bson.E{Key: "nModified", Value: 1}))
+		app := NewApp(context.Background(), nil, &Store{BroadcastTasks: mt.Coll}, map[int64]bool{7: true})
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		app.broadcastContexts[7] = ctx
+		app.broadcastCancels[7] = cancel
+		app.interruptBroadcast(7)
+		deadline := time.Now().Add(time.Hour)
+		app.runBroadcast(ctx, BroadcastTaskDoc{ID: "paused", OwnerID: 7, Status: "flood_wait", RetryAt: &deadline})
+		events := mt.GetAllStartedEvents()
+		if len(events) != 1 || events[0].CommandName != "update" {
+			t.Fatal("missing durable cancellation")
+		}
+		value := events[0].Command.Lookup("updates", "0", "u", "$set", "status")
+		if status, ok := value.StringValueOK(); !ok || status != "cancelled" {
+			t.Fatalf("incorrect stored status: %v", value)
+		}
+		if !app.interruptBroadcast(7) {
+			t.Fatal("the command lost its cancellation acknowledgement")
+		}
+	})
+}
+
+func TestTerminalBroadcastCannotResume(t *testing.T) {
+	app := NewApp(context.Background(), nil, nil, map[int64]bool{7: true})
+	for _, state := range []string{"completed", "cancelled", "needs_review", "copy_in_flight", "pin_in_flight"} {
+		app.runBroadcast(context.Background(), BroadcastTaskDoc{OwnerID: 7, Status: state, RecipientIDs: []int64{42}})
+	}
+}
+
+func TestCachedChatPageBoundary(t *testing.T) {
+	store := &Store{chatsOrdered: make([]ChatDoc, HomePageSize+1)}
+	store.chatsOrdered[HomePageSize].Code = "last"
+	previous := store.chatKeyboard(0, "allsettings:chats", false)
+	last := store.chatKeyboard(1, "allsettings:chats", false)
+	if store.chatPages() != 2 || hasCallback(previous, "chat:last") || !hasCallback(last, "chat:last") || !hasCallback(last, "allsettings:chats") {
+		t.Fatal("wrong page or parent for cached list")
+	}
+}
