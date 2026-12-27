@@ -37,6 +37,8 @@ type ChatDoc struct {
 }
 
 type PostConfig struct {
+	prepared *linkPost
+
 	ID              string   `bson:"_id"`
 	Caption         string   `bson:"caption"`
 	CaptionEntities []bson.M `bson:"caption_entities"`
@@ -576,6 +578,7 @@ func (s *Store) GetPostConfig(ctx context.Context) (PostConfig, error) {
 		}
 		cfg = doc
 	}
+	cfg.prepared = prepareLinkPost(cfg)
 	s.cacheMu.Lock()
 	cp := cfg
 	s.postConfig = &cp

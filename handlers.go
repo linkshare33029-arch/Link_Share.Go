@@ -32,6 +32,7 @@ type App struct {
 	pickerLocks    sync.Map
 	ownerLocks     sync.Map
 	ownerPanels    sync.Map
+	cleanupSlots   chan struct{}
 
 	broadcastMu       sync.Mutex
 	broadcastCancels  map[int64]context.CancelFunc
@@ -45,6 +46,7 @@ func NewApp(rootCtx context.Context, bot *Bot, store *Store, ownerIDs map[int64]
 		Store:             store,
 		OwnerIDs:          ownerIDs,
 		RootCtx:           rootCtx,
+		cleanupSlots:      make(chan struct{}, webhookUpdateWorkers),
 		expiryCancels:     make(map[string]context.CancelFunc),
 		expiryContexts:    make(map[string]context.Context),
 		broadcastCancels:  make(map[int64]context.CancelFunc),
@@ -239,6 +241,8 @@ func (a *App) handleMessage(ctx context.Context, msg *Message) {
 			a.beginBroadcast(ctx, msg, true)
 		case "/owner", "/admin", "/settings", "/setttings":
 			a.handleAllSettingsCommand(ctx, msg)
+		case "/all_info":
+			a.handleAllInfo(ctx, msg)
 		case "/commands":
 			a.handleCommandsCommand(ctx, msg)
 		case "/cancel":
@@ -266,7 +270,7 @@ func (a *App) handleStart(ctx context.Context, msg *Message, code string) {
 	}
 	owner := a.isOwner(msg.From.ID)
 	var cleanup *ownerUICleanup
-	if owner {
+	if owner && code == "" {
 		cleanup = a.snapshotOwnerUI(ctx, msg.Chat.ID, msg.From.ID)
 	}
 
@@ -294,16 +298,14 @@ func (a *App) handleStart(ctx context.Context, msg *Message, code string) {
 				a.rememberPublicStart(ctx, msg, response)
 			}
 			if sendErr == nil && owner {
+				cleanup = a.snapshotOwnerUI(ctx, msg.Chat.ID, msg.From.ID)
 				a.trackOwnerPrompt(ctx, msg.From.ID, msg.Chat.ID, response.MessageID)
 				a.cancelBroadcast(ctx, msg.From.ID, msg.Chat.ID)
 				a.finishOwnerCommandAfterResponse(ctx, msg, cleanup, ownerMessageRef{})
 			}
 			return
 		}
-		if a.sendFreshLink(ctx, msg, doc) && owner {
-			a.cancelBroadcast(ctx, msg.From.ID, msg.Chat.ID)
-			a.finishOwnerCommandAfterResponse(ctx, msg, cleanup, ownerMessageRef{})
-		}
+		a.sendFreshLink(ctx, msg, doc)
 		return
 	}
 
@@ -334,7 +336,17 @@ func (a *App) rememberPublicStart(ctx context.Context, msg *Message, sent ...*Me
 	if err == nil || errors.Is(err, mongo.ErrNoDocuments) {
 		previous.PanelChatID = msg.Chat.ID
 		previous.PromptMessageID = msg.MessageID
-		a.deletePromptMessages(ctx, &previous)
+		// Only immutable IDs from the previous snapshot can be removed.
+		// Keep network cleanup off the delivery workers, with bounded fallback.
+		select {
+		case a.cleanupSlots <- struct{}{}:
+			go func() {
+				defer func() { <-a.cleanupSlots }()
+				a.deletePromptMessages(a.RootCtx, &previous)
+			}()
+		default:
+			a.deletePromptMessages(ctx, &previous)
+		}
 	}
 }
 
@@ -448,11 +460,24 @@ func (a *App) sendStartPage(ctx context.Context, msg *Message) bool {
 	return true
 }
 
-func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) bool {
-	protectContent := msg.From != nil && !a.isOwner(msg.From.ID)
-	cfg, err := a.Store.GetPostConfig(ctx)
-	if err != nil {
-		cfg = defaultPostConfig()
+func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) {
+	protectContent := !a.isOwner(msg.From.ID)
+	post := a.Store.cachedLinkPost()
+	var loading chan *linkPost
+	if post == nil {
+		// Overlap the first settings read after an edit with invite creation.
+		loading = make(chan *linkPost, 1)
+		go func() {
+			cfg, err := a.Store.GetPostConfig(ctx)
+			if err != nil {
+				log.Printf("Could not load Links Post configuration: %v", err)
+				cfg = defaultPostConfig()
+			}
+			if cfg.prepared == nil {
+				cfg.prepared = prepareLinkPost(cfg)
+			}
+			loading <- cfg.prepared
+		}()
 	}
 
 	// Telegram stores invite expiry at whole-second precision. Round up so the
@@ -512,13 +537,10 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 			Text:           errText,
 			ProtectContent: protectContent,
 		})
-		if sendErr == nil && protectContent {
-			a.rememberPublicStart(ctx, msg, response)
+		if sendErr == nil {
+			a.finishCommandMessages(ctx, msg, response)
 		}
-		if sendErr == nil && msg.From != nil && a.isOwner(msg.From.ID) && response != nil {
-			a.trackOwnerPrompt(ctx, msg.From.ID, msg.Chat.ID, response.MessageID)
-		}
-		return sendErr == nil
+		return
 	}
 
 	chatTitle := chatDoc.Title
@@ -545,111 +567,10 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 		insertResult <- insertErr
 	}(record)
 
-	buttonText := cfg.Button
-	if buttonText == "" {
-		buttonText = DefaultButton
+	if post == nil {
+		post = <-loading
 	}
-	buttonText = truncateRunes(buttonText, 64)
-	markup := &InlineKeyboardMarkup{
-		InlineKeyboard: [][]InlineKeyboardButton{
-			{{Text: buttonText, URL: invite.InviteLink}},
-		},
-	}
-
-	caption := cfg.Caption
-	if caption == "" {
-		caption = DefaultCaption
-	}
-	entities := cfg.RawEntities()
-	parseMode := "HTML"
-	if len(entities) > 0 {
-		parseMode = ""
-	}
-	captionLength := telegramTextLength(caption)
-	if parseMode == "HTML" {
-		captionLength = telegramHTMLLength(caption)
-	}
-
-	mediaID := ""
-	mediaType := ""
-	if cfg.MediaFileID != nil {
-		mediaID = *cfg.MediaFileID
-	}
-	if cfg.MediaType != nil {
-		mediaType = *cfg.MediaType
-	}
-	replyToStart := &ReplyParameters{MessageID: msg.MessageID}
-	var delivered []*Message
-	var postMessage *Message
-	var sendErr error
-
-	if mediaID != "" && (mediaType == "photo" || mediaType == "animation") && captionLength > 1024 {
-		var mediaMessage *Message
-		if mediaType == "photo" {
-			mediaMessage, sendErr = a.Bot.SendPhoto(ctx, SendMediaParams{
-				ChatID:          msg.Chat.ID,
-				Photo:           mediaID,
-				ReplyParameters: replyToStart,
-				ProtectContent:  protectContent,
-			})
-		} else {
-			mediaMessage, sendErr = a.Bot.SendAnimation(ctx, SendMediaParams{
-				ChatID:          msg.Chat.ID,
-				Animation:       mediaID,
-				ReplyParameters: replyToStart,
-				ProtectContent:  protectContent,
-			})
-		}
-		if sendErr == nil && mediaMessage != nil {
-			delivered = append(delivered, mediaMessage)
-			postMessage, sendErr = a.Bot.SendMessage(ctx, SendMessageParams{
-				ChatID:             msg.Chat.ID,
-				Text:               caption,
-				ParseMode:          parseMode,
-				Entities:           entities,
-				ReplyMarkup:        markup,
-				ReplyParameters:    replyToStart,
-				LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
-				ProtectContent:     protectContent,
-			})
-		}
-	} else if mediaID != "" && mediaType == "photo" {
-		postMessage, sendErr = a.Bot.SendPhoto(ctx, SendMediaParams{
-			ChatID:          msg.Chat.ID,
-			Photo:           mediaID,
-			Caption:         caption,
-			ParseMode:       parseMode,
-			CaptionEntities: entities,
-			ReplyMarkup:     markup,
-			ReplyParameters: replyToStart,
-			ProtectContent:  protectContent,
-		})
-	} else if mediaID != "" && mediaType == "animation" {
-		postMessage, sendErr = a.Bot.SendAnimation(ctx, SendMediaParams{
-			ChatID:          msg.Chat.ID,
-			Animation:       mediaID,
-			Caption:         caption,
-			ParseMode:       parseMode,
-			CaptionEntities: entities,
-			ReplyMarkup:     markup,
-			ReplyParameters: replyToStart,
-			ProtectContent:  protectContent,
-		})
-	} else {
-		postMessage, sendErr = a.Bot.SendMessage(ctx, SendMessageParams{
-			ChatID:             msg.Chat.ID,
-			Text:               caption,
-			ParseMode:          parseMode,
-			Entities:           entities,
-			ReplyMarkup:        markup,
-			ReplyParameters:    replyToStart,
-			LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
-			ProtectContent:     protectContent,
-		})
-	}
-	if postMessage != nil {
-		delivered = append(delivered, postMessage)
-	}
+	delivered, sendErr := post.send(ctx, a.Bot, msg.Chat.ID, invite.InviteLink, protectContent)
 
 	if sendErr != nil {
 		log.Printf("Link-post delivery failed for chat %d: %v", chatDoc.ChatID, sendErr)
@@ -710,13 +631,10 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 			Text:           errText,
 			ProtectContent: protectContent,
 		})
-		if promptErr == nil && protectContent {
-			a.rememberPublicStart(ctx, msg, response)
+		if promptErr == nil {
+			a.finishCommandMessages(ctx, msg, response)
 		}
-		if promptErr == nil && msg.From != nil && a.isOwner(msg.From.ID) && response != nil {
-			a.trackOwnerPrompt(ctx, msg.From.ID, msg.Chat.ID, response.MessageID)
-		}
-		return promptErr == nil
+		return
 	}
 
 	if insertErr := <-insertResult; insertErr != nil {
@@ -730,38 +648,48 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 			Text:           "<i>Something went wrong while saving your invite. The link has been revoked. Please try again.</i>",
 			ProtectContent: protectContent,
 		})
-		if promptErr == nil && protectContent {
-			a.rememberPublicStart(ctx, msg, response)
+		if promptErr == nil {
+			a.finishCommandMessages(ctx, msg, response)
 		}
-		if promptErr == nil && msg.From != nil && a.isOwner(msg.From.ID) && response != nil {
-			a.trackOwnerPrompt(ctx, msg.From.ID, msg.Chat.ID, response.MessageID)
-		}
-		return promptErr == nil
+		return
 	}
 	a.scheduleExpiry(record)
 
-	if protectContent {
-		a.rememberPublicStart(ctx, msg, delivered...)
-	}
-	if msg.From != nil && a.isOwner(msg.From.ID) && postMessage != nil {
-		var extraMessageIDs []int64
-		for _, deliveredMessage := range delivered {
-			if deliveredMessage != nil && deliveredMessage.MessageID != 0 && deliveredMessage.MessageID != postMessage.MessageID {
-				extraMessageIDs = append(extraMessageIDs, deliveredMessage.MessageID)
-			}
-		}
-		a.Store.UpsertUIState(ctx, fmt.Sprintf("start:%d", msg.From.ID), bson.M{
-			"message_id":               postMessage.MessageID,
-			"panel_chat_id":            msg.Chat.ID,
-			"extra_prompt_message_ids": extraMessageIDs,
-		})
-	}
+	a.finishCommandMessages(ctx, msg, delivered...)
 
 	// Refresh chat privacy only after a user requests a link, never on an idle timer.
 	if a.Store.ShouldRefreshChatMeta(chatDoc.ChatID, 30*time.Second) {
 		go a.syncSingleChatMeta(chatDoc)
 	}
-	return true
+}
+
+// Owner state is read only after confirmed delivery, before replacing any
+// previous state. A slow settings panel lookup cannot delay the invite.
+func (a *App) finishCommandMessages(ctx context.Context, msg *Message, delivered ...*Message) {
+	if !a.isOwner(msg.From.ID) {
+		a.rememberPublicStart(ctx, msg, delivered...)
+		return
+	}
+	cleanup := a.snapshotOwnerUI(ctx, msg.Chat.ID, msg.From.ID)
+	a.rememberOwnerMessages(ctx, msg, delivered)
+	a.cancelBroadcast(ctx, msg.From.ID, msg.Chat.ID)
+	a.finishOwnerCommandAfterResponse(ctx, msg, cleanup, ownerMessageRef{})
+}
+
+func (a *App) rememberOwnerMessages(ctx context.Context, msg *Message, delivered []*Message) {
+	if len(delivered) == 0 {
+		return
+	}
+	last := len(delivered) - 1
+	extra := make([]int64, 0, last)
+	for _, m := range delivered[:last] {
+		extra = append(extra, m.MessageID)
+	}
+	a.Store.UpsertUIState(ctx, fmt.Sprintf("start:%d", msg.From.ID), bson.M{
+		"message_id":               delivered[last].MessageID,
+		"panel_chat_id":            msg.Chat.ID,
+		"extra_prompt_message_ids": extra,
+	})
 }
 
 func (a *App) syncChatFromUpdate(chat *Chat) {
@@ -1119,6 +1047,7 @@ func (a *App) deletePromptMessages(ctx context.Context, pending *UIStateDoc) {
 		messageIDs = append(messageIDs, pending.PromptMessageID)
 	}
 	messageIDs = append(messageIDs, pending.ExtraPromptMessageIDs...)
+	unique := messageIDs[:0]
 	for _, messageID := range messageIDs {
 		if messageID == 0 {
 			continue
@@ -1127,8 +1056,9 @@ func (a *App) deletePromptMessages(ctx context.Context, pending *UIStateDoc) {
 			continue
 		}
 		seen[messageID] = struct{}{}
-		_ = a.Bot.DeleteMessage(ctx, pending.PanelChatID, messageID)
+		unique = append(unique, messageID)
 	}
+	a.Bot.deleteBatch(ctx, pending.PanelChatID, unique)
 }
 
 func (a *App) trackOwnerPrompt(ctx context.Context, ownerID, chatID, messageID int64) {
@@ -1244,18 +1174,14 @@ func (a *App) finishOwnerCommandAfterResponse(ctx context.Context, msg *Message,
 		if cleanup.HasPicker {
 			a.closeReplyKeyboard(ctx, msg.Chat.ID)
 		}
-		var wg sync.WaitGroup
+		batches := make(map[int64][]int64)
 		seen := make(map[ownerMessageRef]bool)
 		deleteMessage := func(ref ownerMessageRef) {
 			if ref.MessageID == 0 || ref == keepPanel || seen[ref] {
 				return
 			}
 			seen[ref] = true
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				_ = a.Bot.DeleteMessage(ctx, ref.ChatID, ref.MessageID)
-			}()
+			batches[ref.ChatID] = append(batches[ref.ChatID], ref.MessageID)
 		}
 		for _, ref := range cleanup.Prompts {
 			deleteMessage(ref)
@@ -1264,7 +1190,9 @@ func (a *App) finishOwnerCommandAfterResponse(ctx context.Context, msg *Message,
 			deleteMessage(ref)
 		}
 		deleteMessage(ownerMessageRef{ChatID: msg.Chat.ID, MessageID: msg.MessageID})
-		wg.Wait()
+		for chatID, ids := range batches {
+			a.Bot.deleteBatch(ctx, chatID, ids)
+		}
 
 		for key, before := range cleanup.States {
 			if before == nil {
@@ -2228,7 +2156,7 @@ func (a *App) restorePickerPanel(ctx context.Context, ownerID int64, state *UISt
 	case state.Action == "replace" && state.TargetCode != "":
 		code := state.TargetCode
 		if item, ok := a.Store.GetChatByCodeCached(code); ok {
-			deepLink := fmt.Sprintf("https://t.me/%s?start=%s", a.Bot.Me.Username, code)
+			deepLink := chatDeepLink(a.Bot.Me.Username, code)
 			restoreBody = chatDetailBody(item, deepLink)
 			restoreMarkup = detailKeyboard(code, state.BackCallback)
 		}
@@ -2591,7 +2519,7 @@ func (a *App) processChatSelection(ctx context.Context, msg *Message, chatID int
 	}
 
 	a.Store.DeleteUIState(ctx, key)
-	deepLink := fmt.Sprintf("https://t.me/%s?start=%s", a.Bot.Me.Username, linkCode)
+	deepLink := chatDeepLink(a.Bot.Me.Username, linkCode)
 	a.restorePickerPanel(ctx, msg.From.ID, state, true, "", deepLink)
 }
 
@@ -2601,7 +2529,7 @@ func (a *App) handleChatDetail(ctx context.Context, call *CallbackQuery, code st
 		_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "Chat not found", true)
 		return
 	}
-	deepLink := fmt.Sprintf("https://t.me/%s?start=%s", a.Bot.Me.Username, code)
+	deepLink := chatDeepLink(a.Bot.Me.Username, code)
 	homeKey := fmt.Sprintf("home:%d", call.Message.Chat.ID)
 	backCallback := "home"
 	_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "", false)

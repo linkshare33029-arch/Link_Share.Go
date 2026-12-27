@@ -502,6 +502,7 @@ var ownerCommandsList = []ownerCmdEntry{
 	{"/setstart", "Configure the Start page caption, media and buttons."},
 	{"/broadcast", "Broadcast a message to all saved users."},
 	{"/pbroadcast", "Broadcast and pin a message for all users."},
+	{"/all_info", "List saved chats, IDs and full deep links."},
 	{"/commands", "Browse this owner command guide."},
 	{"/cancel", "Cancel the active broadcast task."},
 }

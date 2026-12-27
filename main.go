@@ -267,6 +267,7 @@ func main() {
 		{Command: "setstart", Description: "Configure Start Post & About"},
 		{Command: "broadcast", Description: "Broadcast a message to all users"},
 		{Command: "pbroadcast", Description: "Broadcast and pin a message for all users"},
+		{Command: "all_info", Description: "List saved chats, IDs and full deep links"},
 		{Command: "commands", Description: "Show Owner Commands"},
 		{Command: "cancel", Description: "Cancel the active broadcast task"},
 	}
