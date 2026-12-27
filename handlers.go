@@ -606,7 +606,7 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 								"<i>⚠️ An undelivered invite could not be safely tracked or revoked.\n\nChat: %s\nInvite: <code>%s</code>\nError: <code>%s</code></i>",
 								html.EscapeString(chatTitle),
 								html.EscapeString(invite.InviteLink),
-							html.EscapeString(revokeErr.Error()),
+								html.EscapeString(revokeErr.Error()),
 							),
 						})
 					}
