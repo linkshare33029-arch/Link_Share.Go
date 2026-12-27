@@ -188,7 +188,7 @@ func (a *App) handleMessage(ctx context.Context, msg *Message) {
 		a.handleChatShared(ctx, msg)
 		return
 	}
-	if msg.Text == "❮❮ ʙᴀᴄᴋ" {
+	if msg.Text == pickerBackText {
 		a.handlePickerBack(ctx, msg)
 		return
 	}
@@ -1900,6 +1900,8 @@ func (a *App) handleHomePageNav(ctx context.Context, call *CallbackQuery, pageSt
 	}
 }
 
+const pickerBackText = "❮❮ ʙᴀᴄᴋ"
+
 func pickerReplyKeyboard() (*ReplyKeyboardMarkup, int64, int64) {
 	channelRequestID := randomRequestID()
 	groupRequestID := randomRequestID()
@@ -1909,33 +1911,38 @@ func pickerReplyKeyboard() (*ReplyKeyboardMarkup, int64, int64) {
 	botRights := &ChatAdministratorRights{
 		CanInviteUsers: true,
 	}
+	botMustBeMember := true
 	markup := &ReplyKeyboardMarkup{
-		Keyboard: [][]KeyboardButton{{
+		Keyboard: [][]KeyboardButton{
 			{
-				Text: "Cʜᴀɴɴᴇʟ",
-				RequestChat: &KeyboardButtonRequestChat{
-					RequestID:               channelRequestID,
-					ChatIsChannel:           true,
-					UserAdministratorRights: userRights,
-					BotAdministratorRights:  botRights,
-					RequestTitle:            true,
-					RequestUsername:         true,
+				{
+					Text: "Cʜᴀɴɴᴇʟ",
+					RequestChat: &KeyboardButtonRequestChat{
+						RequestID:               channelRequestID,
+						ChatIsChannel:           true,
+						UserAdministratorRights: userRights,
+						BotAdministratorRights:  botRights,
+						BotIsMember:             &botMustBeMember,
+						RequestTitle:            true,
+						RequestUsername:         true,
+					},
+				},
+				{
+					Text: "Gʀᴏᴜᴘ",
+					RequestChat: &KeyboardButtonRequestChat{
+						RequestID:               groupRequestID,
+						ChatIsChannel:           false,
+						UserAdministratorRights: userRights,
+						BotAdministratorRights:  botRights,
+						BotIsMember:             &botMustBeMember,
+						RequestTitle:            true,
+						RequestUsername:         true,
+					},
 				},
 			},
-			{
-				Text: "Gʀᴏᴜᴘ",
-				RequestChat: &KeyboardButtonRequestChat{
-					RequestID:               groupRequestID,
-					ChatIsChannel:           false,
-					UserAdministratorRights: userRights,
-					BotAdministratorRights:  botRights,
-					RequestTitle:            true,
-					RequestUsername:         true,
-				},
-			},
-		}},
-		ResizeKeyboard:  true,
-		OneTimeKeyboard: true,
+			{{Text: pickerBackText}},
+		},
+		ResizeKeyboard: true,
 	}
 	return markup, channelRequestID, groupRequestID
 }
