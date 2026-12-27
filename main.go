@@ -88,6 +88,41 @@ const (
 	maxWebhookUpdateBytes = 256 << 10
 )
 
+// A Telegram retry may arrive while the first request is still running.
+// Keep active IDs and a bounded ring of completed IDs without polling.
+type updateWindow struct {
+	mu     sync.Mutex
+	seen   map[int64]bool
+	recent [1024]int64
+	next   int
+}
+
+func (w *updateWindow) enqueue(ctx context.Context, queue chan<- Update, update Update) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.seen[update.UpdateID] {
+		return true
+	}
+	if !tryEnqueueUpdate(ctx, queue, update) {
+		return false
+	}
+	if w.seen == nil {
+		w.seen = make(map[int64]bool)
+	}
+	w.seen[update.UpdateID] = true
+	return true
+}
+
+func (w *updateWindow) complete(id int64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if old := w.recent[w.next]; old != 0 {
+		delete(w.seen, old)
+	}
+	w.recent[w.next] = id
+	w.next = (w.next + 1) % len(w.recent)
+}
+
 func tryEnqueueUpdate(ctx context.Context, queue chan<- Update, update Update) bool {
 	if ctx.Err() != nil {
 		return false
@@ -244,7 +279,11 @@ func main() {
 	}
 
 	updateQueue := make(chan Update, webhookQueueCapacity)
-	workersDone := startUpdateWorkers(rootCtx, updateQueue, webhookUpdateWorkers, app.handleUpdate)
+	var updates updateWindow
+	workersDone := startUpdateWorkers(rootCtx, updateQueue, webhookUpdateWorkers, func(update Update) {
+		defer updates.complete(update.UpdateID)
+		app.handleUpdate(update)
+	})
 
 	webhookPath := fmt.Sprintf("/telegram/webhook/%d", me.ID)
 	mux.HandleFunc(webhookPath, func(w http.ResponseWriter, r *http.Request) {
@@ -263,7 +302,7 @@ func main() {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
-		if !tryEnqueueUpdate(rootCtx, updateQueue, update) {
+		if !updates.enqueue(rootCtx, updateQueue, update) {
 			http.Error(w, "temporarily busy", http.StatusServiceUnavailable)
 			return
 		}

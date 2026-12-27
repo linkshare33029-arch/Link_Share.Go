@@ -81,6 +81,12 @@ type ResponseParameters struct {
 type floodWaitHandlerKey struct{}
 type beforeRetryKey struct{}
 
+// MongoDB dates have millisecond precision. Never round a retry down.
+func retryDeadline(received time.Time, seconds int) time.Time {
+	deadline := received.UTC().Add(time.Duration(seconds) * time.Second)
+	return deadline.Add(time.Millisecond - 1).Truncate(time.Millisecond)
+}
+
 func withFloodWaitHandler(ctx context.Context, handler func(method string, retryAfter int, receivedAt time.Time) error) context.Context {
 	if handler == nil {
 		return ctx

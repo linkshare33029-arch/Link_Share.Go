@@ -399,6 +399,8 @@ func TestExpireOneLinkDeliversFailureReportToEveryOwnerBeforeDeleting(t *testing
 		mt.AddMockResponses(
 			mtest.CreateSuccessResponse(bson.E{Key: "n", Value: 1}, bson.E{Key: "nModified", Value: 1}),
 			mtest.CreateSuccessResponse(bson.E{Key: "n", Value: 1}, bson.E{Key: "nModified", Value: 1}),
+			mtest.CreateSuccessResponse(bson.E{Key: "n", Value: 1}, bson.E{Key: "nModified", Value: 1}),
+			mtest.CreateSuccessResponse(bson.E{Key: "n", Value: 1}, bson.E{Key: "nModified", Value: 1}),
 			mtest.CreateSuccessResponse(bson.E{Key: "n", Value: 1}),
 		)
 		var mu sync.Mutex
@@ -445,7 +447,7 @@ func TestExpireOneLinkDeliversFailureReportToEveryOwnerBeforeDeleting(t *testing
 
 func TestExpireOneLinkRetainsRecordWhenOwnerReportCannotBeDelivered(t *testing.T) {
 	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
-	mt.Run("notification failure schedules retry", func(mt *mtest.T) {
+	mt.Run("uncertain notification requires review", func(mt *mtest.T) {
 		mt.AddMockResponses(mtest.CreateSuccessResponse(
 			bson.E{Key: "n", Value: 1},
 			bson.E{Key: "nModified", Value: 1},
@@ -478,8 +480,8 @@ func TestExpireOneLinkRetainsRecordWhenOwnerReportCannotBeDelivered(t *testing.T
 		app.expiryMu.Lock()
 		_, retryScheduled := app.expiryCancels[record.ID.Hex()]
 		app.expiryMu.Unlock()
-		if !retryScheduled {
-			t.Fatal("failed owner notification must retain the record and schedule a retry")
+		if retryScheduled {
+			t.Fatal("an unconfirmed notification must not be retried blindly")
 		}
 		app.cancelExpiryTask(record.ID.Hex())
 

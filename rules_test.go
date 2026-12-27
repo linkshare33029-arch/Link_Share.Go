@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,7 +20,7 @@ func TestInputPanelFixedParents(t *testing.T) {
 		"start_caption":       "startcfg:caption",
 		"start_media":         "startcfg:media",
 		"start_button_text_2": "startcfg:buttons",
-		"start_button_url_4":  "startcfg:buttons",
+		"start_button_url_4":  "startcfg:label:4",
 		"caption":             "settings",
 		"button":              "settings",
 		"media":               "settings",
@@ -109,5 +110,85 @@ func TestUncertainStartIsNotSentTwice(t *testing.T) {
 	app := NewApp(context.Background(), &Bot{Client: server.Client(), BaseURL: server.URL + "/"}, &Store{startConfig: &StartConfig{}}, nil)
 	if app.sendStartPage(context.Background(), &Message{Chat: &Chat{ID: 1}}) || requests.Load() != 1 {
 		t.Fatal("ambiguous Start was resent or marked successful")
+	}
+}
+
+func TestConcurrentWebhookRetriesAndBackpressure(t *testing.T) {
+	var window updateWindow
+	queue := make(chan Update, 1)
+	ctx := context.Background()
+	var wg sync.WaitGroup
+	for i := 0; i < 32; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if !window.enqueue(ctx, queue, Update{UpdateID: 42}) {
+				t.Error("duplicate delivery should be acknowledged")
+			}
+		}()
+	}
+	wg.Wait()
+	if len(queue) != 1 || window.enqueue(ctx, queue, Update{UpdateID: 43}) {
+		t.Fatal("queue must contain one update and reject new work while full")
+	}
+	window.complete((<-queue).UpdateID)
+	if !window.enqueue(ctx, queue, Update{UpdateID: 42}) || len(queue) != 0 || !window.enqueue(ctx, queue, Update{UpdateID: 43}) {
+		t.Fatal("completed update repeated or unadmitted retry skipped")
+	}
+}
+
+func TestCancelledAndStaleBroadcastInputs(t *testing.T) {
+	app := NewApp(context.Background(), nil, nil, map[int64]bool{1: true})
+	if app.acceptsBroadcastInput(1, 9) {
+		t.Fatal("stale prompt accepted after restart")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	app.broadcastInputs[1] = 9
+	app.broadcastContexts[1] = ctx
+	app.broadcastCancels[1] = cancel
+	if !app.acceptsBroadcastInput(1, 9) || app.acceptsBroadcastInput(1, 8) {
+		t.Fatal("only the current prompt may accept broadcast input")
+	}
+	app.interruptBroadcast(1)
+	if app.acceptsBroadcastInput(1, 9) {
+		t.Fatal("cancelled prompt accepted broadcast input")
+	}
+}
+
+func TestPickerCloseRequestBudget(t *testing.T) {
+	var calls atomic.Int32
+	var bytes atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bytes.Add(r.ContentLength)
+		var payload map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Error(err)
+		}
+		switch calls.Add(1) {
+		case 1:
+			if r.URL.Path != "/sendMessage" || payload["text"] != "\u2063" {
+				t.Error("expected invisible keyboard removal")
+			}
+			w.WriteHeader(400)
+			_, _ = w.Write([]byte(`{"ok":false,"error_code":400,"description":"empty text"}`))
+		case 2:
+			if payload["text"] != "..." || payload["reply_markup"].(map[string]any)["remove_keyboard"] != true {
+				t.Error("invalid fallback keyboard removal")
+			}
+			_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":99}}`))
+		case 3:
+			if r.URL.Path != "/deleteMessage" || payload["message_id"] != float64(99) {
+				t.Error("wrong removal message deleted")
+			}
+			_, _ = w.Write([]byte(`{"ok":true,"result":true}`))
+		}
+	}))
+	defer server.Close()
+	app := &App{Bot: &Bot{Client: server.Client(), BaseURL: server.URL + "/"}}
+	app.closeReplyKeyboard(context.Background(), 1)
+	t.Logf("picker fallback: %d requests, %d JSON bytes", calls.Load(), bytes.Load())
+	if calls.Load() != 3 || bytes.Load() > 512 {
+		t.Fatal("unexpected keyboard cleanup traffic")
 	}
 }

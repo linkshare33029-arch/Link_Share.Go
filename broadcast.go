@@ -260,10 +260,8 @@ func (a *App) runBroadcast(ctx context.Context, task BroadcastTaskDoc) {
 	}()
 
 	floodCtx := withFloodWaitHandler(ctx, func(_ string, retryAfter int, receivedAt time.Time) error {
-		retryAt := receivedAt.UTC().Add(time.Duration(retryAfter) * time.Second)
+		retryAt := retryDeadline(receivedAt, retryAfter)
 		task.Status = "flood_wait"
-		// BSON dates have millisecond precision. Never round a retry down.
-		retryAt = retryAt.Add(time.Millisecond - 1).Truncate(time.Millisecond)
 		task.RetryAt = &retryAt
 		if err := a.updateBroadcastTask(&task); err != nil {
 			log.Printf("Could not persist broadcast FloodWait checkpoint for owner %d: %v", task.OwnerID, err)
@@ -454,6 +452,23 @@ func (a *App) restorePendingBroadcasts(ctx context.Context) error {
 	return cursor.Err()
 }
 
+func (a *App) acceptsBroadcastInput(ownerID, promptID int64) bool {
+	a.broadcastMu.Lock()
+	defer a.broadcastMu.Unlock()
+	ctx := a.broadcastContexts[ownerID]
+	return promptID > 0 && a.broadcastInputs[ownerID] == promptID && ctx != nil && ctx.Err() == nil
+}
+
+func (a *App) interruptBroadcast(ownerID int64) bool {
+	a.broadcastMu.Lock()
+	defer a.broadcastMu.Unlock()
+	stop := a.broadcastCancels[ownerID]
+	if stop != nil {
+		stop()
+	}
+	return stop != nil
+}
+
 func (a *App) cancelBroadcast(ctx context.Context, ownerID, chatID int64) bool {
 	if !a.stopBroadcast(ctx, ownerID) {
 		return false
@@ -468,6 +483,7 @@ func (a *App) stopBroadcast(ctx context.Context, ownerID int64) bool {
 		cancel()
 		delete(a.broadcastCancels, ownerID)
 		delete(a.broadcastContexts, ownerID)
+		delete(a.broadcastInputs, ownerID)
 	}
 
 	filter := bson.M{
@@ -615,6 +631,7 @@ func (a *App) beginBroadcast(ctx context.Context, msg *Message, pin bool) {
 	a.broadcastMu.Lock()
 	a.broadcastCancels[ownerID] = cancel
 	a.broadcastContexts[ownerID] = taskCtx
+	a.broadcastInputs[ownerID] = prompt.MessageID
 	a.broadcastMu.Unlock()
 	go a.broadcastTimeout(taskCtx, ownerID, chatID)
 	a.finishOwnerCommandAfterResponse(ctx, msg, cleanup, ownerMessageRef{ChatID: chatID, MessageID: prompt.MessageID})
@@ -627,18 +644,13 @@ func (a *App) handleCancelCommand(ctx context.Context, msg *Message) {
 	ownerID, chatID := msg.From.ID, msg.Chat.ID
 	cleanup := a.snapshotOwnerUI(ctx, chatID, ownerID)
 
-	a.broadcastMu.Lock()
-	stop := a.broadcastCancels[ownerID]
-	if stop != nil {
-		stop()
-	}
-	a.broadcastMu.Unlock()
+	hadTask := a.interruptBroadcast(ownerID)
 	stopped := a.stopBroadcast(ctx, ownerID)
 	pending := a.Store.FindUIState(ctx, fmt.Sprintf("broadcast:%d", ownerID)) != nil
 	text := "<i>No active broadcast task is running.</i>"
 	if !stopped {
 		text = "<i>Could not confirm cancellation in storage. Please retry when storage is available.</i>"
-	} else if stop != nil || pending {
+	} else if hadTask || pending {
 		text = "<i>✨ Broadcast task cancelled. It will not resume automatically.</i>"
 	}
 	sent, err := a.Bot.SendMessage(ctx, SendMessageParams{ChatID: chatID, Text: text})

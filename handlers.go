@@ -35,6 +35,7 @@ type App struct {
 	broadcastMu       sync.Mutex
 	broadcastCancels  map[int64]context.CancelFunc
 	broadcastContexts map[int64]context.Context
+	broadcastInputs   map[int64]int64
 }
 
 func NewApp(rootCtx context.Context, bot *Bot, store *Store, ownerIDs map[int64]bool) *App {
@@ -47,6 +48,7 @@ func NewApp(rootCtx context.Context, bot *Bot, store *Store, ownerIDs map[int64]
 		expiryContexts:    make(map[string]context.Context),
 		broadcastCancels:  make(map[int64]context.CancelFunc),
 		broadcastContexts: make(map[int64]context.Context),
+		broadcastInputs:   make(map[int64]int64),
 	}
 }
 
@@ -169,6 +171,11 @@ func (a *App) handleUpdate(u Update) {
 		actor = u.Message.From
 	}
 	if actor != nil && a.isOwner(actor.ID) {
+		if u.Message != nil {
+			if cmd, _, ok := parseCommand(u.Message.Text); ok && cmd == "/cancel" {
+				a.interruptBroadcast(actor.ID)
+			}
+		}
 		defer a.lockOwner(actor.ID)()
 	}
 
@@ -938,7 +945,14 @@ func (a *App) expireOneLink(taskCtx context.Context, key string, rec IssuedLink)
 			return
 		}
 		latest := rec
-		if latest.Revoked || a.revokeRecord(taskCtx, &latest) {
+		revokeCtx := withFloodWaitHandler(taskCtx, func(_ string, seconds int, received time.Time) error {
+			next := retryDeadline(received, seconds)
+			_, err := a.Store.Issued.UpdateOne(taskCtx, bson.M{"_id": rec.ID}, bson.M{
+				"$set": bson.M{"next_revoke_at": next},
+			})
+			return err
+		})
+		if latest.Revoked || a.revokeRecord(revokeCtx, &latest) {
 			_, _ = a.Store.Issued.DeleteOne(taskCtx, bson.M{"_id": rec.ID})
 			return
 		}
@@ -998,26 +1012,60 @@ func (a *App) expireOneLink(taskCtx context.Context, key string, rec IssuedLink)
 		html.EscapeString(lastError),
 		inviteRevokeMaxRetries,
 	)
-	notifyCtx, cancel := context.WithCancel(a.RootCtx)
+	notifyCtx, cancel := context.WithCancel(taskCtx)
 	notified := make(map[int64]struct{}, len(rec.NotifiedOwnerIDs))
 	for _, ownerID := range rec.NotifiedOwnerIDs {
 		notified[ownerID] = struct{}{}
 	}
+	review := false
 	for ownerID := range a.OwnerIDs {
 		if _, alreadyNotified := notified[ownerID]; alreadyNotified {
 			continue
 		}
-		if _, err := a.Bot.SendMessage(notifyCtx, SendMessageParams{
+		// Claim each report before sending. A crash or an ambiguous response
+		// leaves this owner marked for review instead of sending a duplicate.
+		claim := func() error {
+			result, err := a.Store.Issued.UpdateOne(notifyCtx, bson.M{
+				"_id":                rec.ID,
+				"notified_owner_ids": bson.M{"$ne": ownerID},
+				"report_in_flight":   bson.M{"$ne": ownerID},
+			}, bson.M{"$addToSet": bson.M{"report_in_flight": ownerID}})
+			if err == nil && result.MatchedCount == 0 {
+				return fmt.Errorf("report for owner %d already claimed or delivered", ownerID)
+			}
+			return err
+		}
+		if err := claim(); err != nil {
+			log.Printf("Invite report needs review: %v", err)
+			review = true
+			continue
+		}
+		reportCtx := withFloodWaitHandler(notifyCtx, func(_ string, seconds int, received time.Time) error {
+			_, err := a.Store.Issued.UpdateOne(notifyCtx, bson.M{"_id": rec.ID}, bson.M{
+				"$pull": bson.M{"report_in_flight": ownerID},
+				"$set":  bson.M{"next_revoke_at": retryDeadline(received, seconds)},
+			})
+			return err
+		})
+		reportCtx = context.WithValue(reportCtx, beforeRetryKey{}, claim)
+		if _, err := a.Bot.SendMessage(reportCtx, SendMessageParams{
 			ChatID: ownerID,
 			Text:   details,
 		}); err != nil {
 			log.Printf("Could not notify owner %d about failed invite revoke: %v", ownerID, err)
+			if broadcastRequestDefinitelyRejected(err) {
+				_, _ = a.Store.Issued.UpdateOne(notifyCtx, bson.M{"_id": rec.ID}, bson.M{"$pull": bson.M{"report_in_flight": ownerID}})
+			} else {
+				review = true
+			}
 			continue
 		}
 		if _, err := a.Store.Issued.UpdateOne(notifyCtx, bson.M{"_id": rec.ID}, bson.M{
 			"$addToSet": bson.M{"notified_owner_ids": ownerID},
+			"$pull":     bson.M{"report_in_flight": ownerID},
 		}); err != nil {
 			log.Printf("Could not persist invite revoke report delivery for owner %d: %v", ownerID, err)
+			review = true
 			continue
 		}
 		notified[ownerID] = struct{}{}
@@ -1031,6 +1079,9 @@ func (a *App) expireOneLink(taskCtx context.Context, key string, rec IssuedLink)
 			allOwnersNotified = false
 			break
 		}
+	}
+	if review {
+		return
 	}
 	if !allOwnersNotified {
 		a.scheduleRevokeReportRetry(rec)
@@ -1077,15 +1128,13 @@ func (a *App) trackOwnerPrompt(ctx context.Context, ownerID, chatID, messageID i
 }
 
 func (a *App) clearOwnerPrompt(ctx context.Context, ownerID int64) {
-	key := fmt.Sprintf("prompt:%d", ownerID)
-	pending := a.Store.FindUIState(ctx, key)
-	a.Store.DeleteUIState(ctx, key)
-	a.deletePromptMessages(ctx, pending)
-
-	resultKey := fmt.Sprintf("result_prompt:%d", ownerID)
-	resultPrompt := a.Store.FindUIState(ctx, resultKey)
-	a.Store.DeleteUIState(ctx, resultKey)
-	a.deletePromptMessages(ctx, resultPrompt)
+	for _, prefix := range []string{"prompt:", "result_prompt:"} {
+		var pending UIStateDoc
+		key := prefix + strconv.FormatInt(ownerID, 10)
+		if err := a.Store.UIState.FindOneAndDelete(ctx, bson.M{"_id": key}).Decode(&pending); err == nil {
+			a.deletePromptMessages(ctx, &pending)
+		}
+	}
 }
 
 type ownerMessageRef struct {
@@ -1851,6 +1900,14 @@ func (a *App) handleStartCfgCallback(ctx context.Context, call *CallbackQuery, a
 	case action == "media_edit":
 		promptAction = "start_media"
 		promptText = "Send a photo or GIF to display with the Start message."
+	case strings.HasPrefix(action, "label:"):
+		idx, err := strconv.Atoi(strings.TrimPrefix(action, "label:"))
+		if err != nil || idx < 1 || idx > 4 {
+			_ = a.Bot.AnswerCallbackQuery(ctx, call.ID, "Invalid button", true)
+			return
+		}
+		promptAction = fmt.Sprintf("start_button_text_%d", idx)
+		promptText = fmt.Sprintf("Send a label of 1 to 64 characters for Start button %d.", idx)
 	case strings.HasPrefix(action, "button"):
 		idx, err := strconv.Atoi(strings.TrimPrefix(action, "button"))
 		if err != nil || idx < 1 || idx > 4 {
@@ -1938,9 +1995,11 @@ func pickerReplyKeyboard() (*ReplyKeyboardMarkup, int64, int64) {
 		groupRequestID = randomRequestID()
 	}
 	userRights := &ChatAdministratorRights{
-		CanManageChat: true,
+		CanManageChat:  true,
+		CanInviteUsers: true,
 	}
 	botRights := &ChatAdministratorRights{
+		CanManageChat:  true,
 		CanInviteUsers: true,
 	}
 	botMustBeMember := true
@@ -2222,12 +2281,12 @@ func (a *App) handlePickerBack(ctx context.Context, msg *Message) {
 	defer unlock()
 	key := fmt.Sprintf("picker:%d", msg.From.ID)
 	state := a.Store.FindUIState(ctx, key)
-	if state == nil {
+	if state == nil || msg.Chat == nil || msg.Chat.ID != state.PanelChatID {
 		return
 	}
 	_ = a.Bot.DeleteMessage(ctx, msg.Chat.ID, msg.MessageID)
 	a.Store.DeleteUIState(ctx, key)
-	a.restorePickerPanel(ctx, msg.From.ID, state, false, "Chat selection cancelled.", "")
+	a.restorePickerPanel(ctx, msg.From.ID, state, false, "✨ Chat selection cancelled.", "")
 }
 
 func (a *App) handleChatShared(ctx context.Context, msg *Message) {
@@ -2578,6 +2637,8 @@ func inputPanel(action, instructions string) (string, *InlineKeyboardMarkup) {
 		title, back = "Sᴛᴀʀᴛ ᴄᴀᴘᴛɪᴏɴ", "startcfg:caption"
 	case action == "start_media":
 		title, back = "Sᴛᴀʀᴛ ᴍᴇᴅɪᴀ", "startcfg:media"
+	case strings.HasPrefix(action, "start_button_url_"):
+		title, back = "Bᴜᴛᴛᴏɴ ʟɪɴᴋ", fmt.Sprintf("startcfg:label:%s", strings.TrimPrefix(action, "start_button_url_"))
 	case strings.HasPrefix(action, "start_button_"):
 		title, back = "Sᴛᴀʀᴛ ʙᴜᴛᴛᴏɴ", "startcfg:buttons"
 	}
@@ -2617,6 +2678,10 @@ func (a *App) handleOwnerInput(ctx context.Context, msg *Message) {
 	}
 	bKey := fmt.Sprintf("broadcast:%d", msg.From.ID)
 	if bState := a.Store.FindUIState(ctx, bKey); bState != nil && msg.Chat != nil && msg.Chat.ID == bState.ChatID {
+		if !a.acceptsBroadcastInput(msg.From.ID, bState.PromptMessageID) {
+			a.clearBroadcastPrompt(ctx, msg.From.ID, bState.ChatID)
+			return
+		}
 		msgCopy := *msg
 		if !a.cancelBroadcast(ctx, msg.From.ID, bState.ChatID) {
 			return
