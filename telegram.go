@@ -303,6 +303,8 @@ type MessageOrigin struct {
 }
 
 type Message struct {
+	trace [3]time.Time
+
 	MessageID       int64                 `json:"message_id"`
 	From            *User                 `json:"from,omitempty"`
 	Chat            *Chat                 `json:"chat,omitempty"`
