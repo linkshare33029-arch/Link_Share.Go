@@ -82,7 +82,7 @@ func preparePayload(method string, params any, button string) (linkPayload, erro
 	if err != nil {
 		return linkPayload{}, err
 	}
-	fields, ok := bytes.CutPrefix(raw, `{"chat_id":0,`)
+	fields, ok := bytes.CutPrefix(raw, []byte(`{"chat_id":0,`))
 	if !ok || len(fields) == 0 || fields[len(fields)-1] != '}' {
 		return linkPayload{}, errors.New("unexpected link post JSON structure")
 	}
