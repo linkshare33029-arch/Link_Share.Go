@@ -322,9 +322,6 @@ func main() {
 	updates := updateWindow{onAdmit: app.interruptOnCancel, queued: make(map[int64]chan struct{})}
 	workersDone := startUpdateWorkers(rootCtx, updateQueue, webhookUpdateWorkers, func(update Update) {
 		for {
-			if update.Message != nil {
-				update.Message.trace[2] = time.Now()
-			}
 			updates.claim(update.UpdateID)
 			app.handleUpdate(update)
 			next, ok := updates.complete(update.UpdateID)
@@ -337,7 +334,6 @@ func main() {
 
 	webhookPath := fmt.Sprintf("/telegram/webhook/%d", me.ID)
 	mux.HandleFunc(webhookPath, func(w http.ResponseWriter, r *http.Request) {
-		arrival := time.Now()
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
@@ -352,9 +348,6 @@ func main() {
 			log.Printf("Failed to decode Telegram webhook update: %v", err)
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
-		}
-		if update.Message != nil {
-			update.Message.trace = [3]time.Time{arrival, time.Now()}
 		}
 		if !updates.enqueue(signals, updateQueue, update) || !updates.awaitClaim(r.Context(), rootCtx, update.UpdateID) {
 			http.Error(w, "temporarily busy", http.StatusServiceUnavailable)
