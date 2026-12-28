@@ -3,11 +3,14 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"html"
 	"log"
 	"math/big"
+	"net/http"
+	"net/http/httptrace"
 	"strconv"
 	"strings"
 	"sync"
@@ -473,8 +476,39 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc, 
 
 // Only retry when Telegram explicitly rejected a send and its wait
 // outlasted the invite. Never replay an ambiguous or successful send.
+var reconnectCheck struct {
+	sync.Mutex
+	first int64
+	count int
+}
+
 func (a *App) deliverInvite(ctx context.Context, msg *Message, chatDoc ChatDoc, delivery *linkDelivery) bool {
 	protectContent := !a.isOwner(msg.From.ID)
+	testBot := a.Bot
+	reconnectCheck.Lock()
+	if reconnectCheck.count == 0 {
+		reconnectCheck.first = msg.From.ID
+	}
+	trial := 0
+	if reconnectCheck.first == msg.From.ID && reconnectCheck.count < 10 {
+		reconnectCheck.count++
+		trial = reconnectCheck.count
+	}
+	reconnectCheck.Unlock()
+	if original, ok := a.Bot.Client.Transport.(*http.Transport); ok && trial > 0 && original.TLSClientConfig != nil {
+		probe := NewBot(a.Bot.Token)
+		probe.Me, probe.BaseURL = a.Bot.Me, a.Bot.BaseURL
+		defer probe.Client.CloseIdleConnections()
+		cfg := probe.Client.Transport.(*http.Transport).TLSClientConfig
+		enabled := trial%4 == 1 || trial%4 == 0
+		if enabled {
+			cfg.ClientSessionCache = original.TLSClientConfig.ClientSessionCache
+		} else {
+			cfg.ClientSessionCache = nil
+		}
+		testBot = probe
+		log.Printf("probe start=%d cache=%t", trial, enabled)
+	}
 	// A confirmed 429 can delay creation beyond the original expiry. Compute
 	// a fresh deadline only when Telegram has rejected the previous attempt.
 	var expiresAt time.Time
@@ -491,7 +525,23 @@ func (a *App) deliverInvite(ctx context.Context, msg *Message, chatDoc ChatDoc, 
 			if !private {
 				p.MemberLimit = 1
 			}
-			invite, err := a.Bot.CreateChatInviteLink(createCtx, p)
+			started := time.Now()
+			if testBot != a.Bot {
+				var handshake time.Time
+				createCtx = httptrace.WithClientTrace(createCtx, &httptrace.ClientTrace{
+					TLSHandshakeStart: func() { handshake = time.Now() },
+					TLSHandshakeDone: func(state tls.ConnectionState, err error) {
+						log.Printf("probe tls=%d resumed=%t elapsed=%d", trial, state.DidResume, time.Since(handshake).Milliseconds())
+					},
+					GotConn: func(info httptrace.GotConnInfo) {
+						log.Printf("probe connected=%d reused=%t elapsed=%d", trial, info.Reused, time.Since(started).Milliseconds())
+					},
+				})
+			}
+			invite, err := testBot.CreateChatInviteLink(createCtx, p)
+			if testBot != a.Bot {
+				log.Printf("probe invite=%d elapsed=%d", trial, time.Since(started).Milliseconds())
+			}
 			if !errors.Is(err, errRenewDeadline) {
 				return invite, err
 			}
@@ -568,7 +618,11 @@ func (a *App) deliverInvite(ctx context.Context, msg *Message, chatDoc ChatDoc, 
 		}
 		return nil
 	})
-	delivered, sendErr := post.send(sendCtx, a.Bot, msg.Chat.ID, invite.InviteLink, protectContent)
+	sendStart := time.Now()
+	delivered, sendErr := post.send(sendCtx, testBot, msg.Chat.ID, invite.InviteLink, protectContent)
+	if testBot != a.Bot {
+		log.Printf("probe post=%d elapsed=%d", trial, time.Since(sendStart).Milliseconds())
+	}
 	if len(delivery.prior) > 0 {
 		delivered = append(delivery.prior, delivered...)
 	}
