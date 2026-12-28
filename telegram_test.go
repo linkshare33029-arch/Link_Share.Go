@@ -316,3 +316,30 @@ func TestTelegramCallStopsWhenFloodWaitCheckpointCannotBePersisted(t *testing.T)
 		t.Fatalf("request attempts = %d, want 1 when checkpoint persistence fails", got)
 	}
 }
+
+func TestTelegramResumesTLSAfterDisconnect(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": map[string]bool{"resumed": r.TLS.DidResume}})
+	}))
+	defer server.Close()
+
+	bot := NewBot("test")
+	bot.BaseURL = server.URL + "/"
+	transport := bot.Client.Transport.(*http.Transport)
+	if transport.TLSClientConfig == nil || transport.TLSClientConfig.ClientSessionCache == nil {
+		t.Fatal("missing session cache")
+	}
+	transport.TLSClientConfig.RootCAs = server.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
+	defer bot.Client.CloseIdleConnections()
+
+	for i, want := range []bool{false, true} {
+		var result map[string]bool
+		if err := bot.call(context.Background(), "test", nil, &result); err != nil {
+			t.Fatal(err)
+		}
+		if resumed, ok := result["resumed"]; !ok || resumed != want {
+			t.Fatalf("connection %d resumed = %v, want %v", i+1, resumed, want)
+		}
+		bot.Client.CloseIdleConnections()
+	}
+}
