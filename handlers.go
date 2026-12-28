@@ -478,6 +478,7 @@ func (a *App) deliverInvite(ctx context.Context, msg *Message, chatDoc ChatDoc, 
 	// A confirmed 429 can delay creation beyond the original expiry. Compute
 	// a fresh deadline only when Telegram has rejected the previous attempt.
 	var expiresAt time.Time
+	var inviteDuration time.Duration
 	create := func(private bool) (*ChatInviteLink, error) {
 		createCtx := context.WithValue(ctx, beforeRetryKey{}, func() error { return errRenewDeadline })
 		for {
@@ -491,7 +492,9 @@ func (a *App) deliverInvite(ctx context.Context, msg *Message, chatDoc ChatDoc, 
 			if !private {
 				p.MemberLimit = 1
 			}
+			requestStart := time.Now()
 			invite, err := a.Bot.CreateChatInviteLink(createCtx, p)
+			inviteDuration += time.Since(requestStart)
 			if !errors.Is(err, errRenewDeadline) {
 				return invite, err
 			}
@@ -568,12 +571,15 @@ func (a *App) deliverInvite(ctx context.Context, msg *Message, chatDoc ChatDoc, 
 		}
 		return nil
 	})
+	sendStarted := time.Now()
 	delivered, sendErr := post.send(sendCtx, a.Bot, msg.Chat.ID, invite.InviteLink, protectContent)
 	if len(delivery.prior) > 0 {
 		delivered = append(delivery.prior, delivered...)
 	}
 	if sendErr == nil {
-		linkStats.record(inviteReady.Sub(delivery.started), time.Since(delivery.started))
+		finished := time.Now()
+		linkStats.record(inviteReady.Sub(delivery.started), finished.Sub(delivery.started))
+		log.Printf("link_timing invite_us=%d send_us=%d handler_us=%d", inviteDuration.Microseconds(), finished.Sub(sendStarted).Microseconds(), finished.Sub(delivery.started).Microseconds())
 	}
 	insertErr := <-insertResult
 	if errors.Is(sendErr, errInviteExpired) && insertErr == nil && ctx.Err() == nil {
