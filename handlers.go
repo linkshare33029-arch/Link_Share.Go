@@ -33,6 +33,8 @@ type App struct {
 	ownerLocks     sync.Map
 	ownerPanels    sync.Map
 	cleanupSlots   chan struct{}
+	cleanupTails   sync.Map
+	cleanupDone    sync.WaitGroup
 
 	broadcastMu       sync.Mutex
 	broadcastCancels  map[int64]context.CancelFunc
@@ -275,7 +277,12 @@ func (a *App) handleStart(ctx context.Context, msg *Message, code string) {
 	}
 
 	if code != "" {
-		doc, ok := a.Store.GetChatByCodeCached(code)
+		started := time.Now()
+		doc, ok, post := a.Store.linkSnapshot(code)
+		var loading <-chan *linkPost
+		if post == nil && a.Store.Settings != nil {
+			loading = a.Store.loadLinkPost(ctx)
+		}
 		if !ok {
 			// Fallback to DB in case an external process added a chat.
 			var dbDoc ChatDoc
@@ -305,7 +312,8 @@ func (a *App) handleStart(ctx context.Context, msg *Message, code string) {
 			}
 			return
 		}
-		a.sendFreshLink(ctx, msg, doc)
+		delivery := linkDelivery{post: post, loading: loading, started: started}
+		a.sendFreshLink(ctx, msg, doc, &delivery)
 		return
 	}
 
@@ -328,26 +336,21 @@ func (a *App) rememberPublicStart(ctx context.Context, msg *Message, sent ...*Me
 	if len(ids) == 0 {
 		return
 	}
-	var previous UIStateDoc
-	err := a.Store.UIState.FindOneAndReplace(ctx, bson.M{"_id": fmt.Sprintf("public:%d", msg.Chat.ID)}, bson.M{
-		"panel_chat_id":            msg.Chat.ID,
-		"extra_prompt_message_ids": ids,
-	}, options.FindOneAndReplace().SetUpsert(true)).Decode(&previous)
-	if err == nil || errors.Is(err, mongo.ErrNoDocuments) {
-		previous.PanelChatID = msg.Chat.ID
-		previous.PromptMessageID = msg.MessageID
-		// Only immutable IDs from the previous snapshot can be removed.
-		// Keep network cleanup off the delivery workers, with bounded fallback.
-		select {
-		case a.cleanupSlots <- struct{}{}:
-			go func() {
-				defer func() { <-a.cleanupSlots }()
-				a.deletePromptMessages(a.RootCtx, &previous)
-			}()
-		default:
+	chatID, commandID := msg.Chat.ID, msg.MessageID
+	a.afterPublicDelivery(a.RootCtx, chatID, func(ctx context.Context) {
+		var previous UIStateDoc
+		err := a.Store.UIState.FindOneAndReplace(ctx, bson.M{"_id": fmt.Sprintf("public:%d", chatID)}, bson.M{
+			"panel_chat_id":            chatID,
+			"extra_prompt_message_ids": ids,
+		}, options.FindOneAndReplace().SetUpsert(true)).Decode(&previous)
+		if err == nil || errors.Is(err, mongo.ErrNoDocuments) {
+			previous.PanelChatID = chatID
+			previous.PromptMessageID = commandID
 			a.deletePromptMessages(ctx, &previous)
+		} else if ctx.Err() == nil {
+			log.Printf("Could not record delivered message IDs: %v", err)
 		}
-	}
+	})
 }
 
 func (a *App) sendStartPage(ctx context.Context, msg *Message) bool {
@@ -460,50 +463,43 @@ func (a *App) sendStartPage(ctx context.Context, msg *Message) bool {
 	return true
 }
 
-func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) {
-	started := time.Now()
+func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc, delivery *linkDelivery) {
+	for ctx.Err() == nil {
+		if !a.deliverInvite(ctx, msg, chatDoc, delivery) {
+			return
+		}
+	}
+}
+
+// Only retry when Telegram explicitly rejected a send and its wait
+// outlasted the invite. Never replay an ambiguous or successful send.
+func (a *App) deliverInvite(ctx context.Context, msg *Message, chatDoc ChatDoc, delivery *linkDelivery) bool {
 	protectContent := !a.isOwner(msg.From.ID)
-	post := a.Store.cachedLinkPost()
-	var loading chan *linkPost
-	if post == nil {
-		// Overlap the first settings read after an edit with invite creation.
-		loading = make(chan *linkPost, 1)
-		go func() {
-			cfg, err := a.Store.GetPostConfig(ctx)
-			if err != nil {
-				log.Printf("Could not load Links Post configuration: %v", err)
-				cfg = defaultPostConfig()
+	// A confirmed 429 can delay creation beyond the original expiry. Compute
+	// a fresh deadline only when Telegram has rejected the previous attempt.
+	var expiresAt time.Time
+	create := func(private bool) (*ChatInviteLink, error) {
+		createCtx := context.WithValue(ctx, beforeRetryKey{}, func() error { return errRenewDeadline })
+		for {
+			expiresAt = telegramExpiryAfter(time.Now().UTC(), inviteLinkTTL)
+			p := CreateInviteLinkParams{
+				ChatID:             chatDoc.ChatID,
+				ExpireDate:         expiresAt.Unix(),
+				CreatesJoinRequest: private,
+				Name:               "LS-" + strconv.FormatInt(msg.From.ID, 10),
 			}
-			if cfg.prepared == nil {
-				cfg.prepared = prepareLinkPost(cfg)
+			if !private {
+				p.MemberLimit = 1
 			}
-			loading <- cfg.prepared
-		}()
-	}
-
-	// Telegram stores invite expiry at whole-second precision. Round up so the
-	// invite is never revoked before its full two-minute lifetime has elapsed.
-	expiresAt := telegramExpiryAfter(time.Now().UTC(), inviteLinkTTL)
-	inviteName := fmt.Sprintf("LS-%d", msg.From.ID)
-	if len(inviteName) > 32 {
-		inviteName = inviteName[:32]
-	}
-
-	makeParams := func(isPrivate bool) CreateInviteLinkParams {
-		p := CreateInviteLinkParams{
-			ChatID:             chatDoc.ChatID,
-			ExpireDate:         expiresAt.Unix(),
-			CreatesJoinRequest: isPrivate,
-			Name:               inviteName,
+			invite, err := a.Bot.CreateChatInviteLink(createCtx, p)
+			if !errors.Is(err, errRenewDeadline) {
+				return invite, err
+			}
 		}
-		if !isPrivate {
-			p.MemberLimit = 1
-		}
-		return p
 	}
 
 	// Hot path uses cached privacy. Refresh only if Telegram explicitly rejects it.
-	invite, err := a.Bot.CreateChatInviteLink(ctx, makeParams(chatDoc.IsPrivate))
+	invite, err := create(chatDoc.IsPrivate)
 	if err != nil && isBadRequest(err) {
 		if liveChat, getErr := a.Bot.GetChat(ctx, chatDoc.ChatID); getErr == nil {
 			livePrivate := liveChat.Username == ""
@@ -519,8 +515,8 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 			chatDoc.IsPrivate = livePrivate
 			chatDoc.Username = unamePtr
 			chatDoc.Title = title
-			a.Store.UpdateCachedChatMeta(chatDoc.Code, title, unamePtr, livePrivate)
-			invite, err = a.Bot.CreateChatInviteLink(ctx, makeParams(livePrivate))
+			a.Store.updateDestinationMeta(chatDoc.Code, chatDoc.ChatID, title, unamePtr, livePrivate)
+			invite, err = create(livePrivate)
 		}
 	}
 
@@ -528,6 +524,9 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 		expiresAt = inviteExpiryFromTelegram(expiresAt, invite)
 	}
 	if err != nil {
+		for _, media := range delivery.prior {
+			_ = a.Bot.DeleteMessage(ctx, msg.Chat.ID, media.MessageID)
+		}
 		log.Printf("Invite creation failed for chat %d: %v", chatDoc.ChatID, err)
 		errText := "<i>Something went wrong while creating your link. Please try again later.</i>"
 		if isBadRequest(err) || isForbidden(err) {
@@ -541,7 +540,7 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 		if sendErr == nil {
 			a.finishCommandMessages(ctx, msg, response)
 		}
-		return
+		return false
 	}
 
 	inviteReady := time.Now()
@@ -561,72 +560,35 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 		ExpiresAt:  expiresAt,
 		Revoked:    false,
 	}
-	insertResult := make(chan error, 1)
-	go func(rec IssuedLink) {
-		dbCtx, dbCancel := context.WithTimeout(a.RootCtx, 10*time.Second)
-		defer dbCancel()
-		_, insertErr := a.Store.Issued.InsertOne(dbCtx, rec)
-		insertResult <- insertErr
-	}(record)
-
-	if post == nil {
-		post = <-loading
+	insertResult := a.checkpointInvite(record)
+	post := delivery.readyPost()
+	sendCtx := context.WithValue(ctx, beforeRetryKey{}, func() error {
+		if !time.Now().Before(expiresAt) {
+			return errInviteExpired
+		}
+		return nil
+	})
+	delivered, sendErr := post.send(sendCtx, a.Bot, msg.Chat.ID, invite.InviteLink, protectContent)
+	if len(delivery.prior) > 0 {
+		delivered = append(delivery.prior, delivered...)
 	}
-	delivered, sendErr := post.send(ctx, a.Bot, msg.Chat.ID, invite.InviteLink, protectContent)
 	if sendErr == nil {
-		linkStats.record(inviteReady.Sub(started), time.Since(started))
+		linkStats.record(inviteReady.Sub(delivery.started), time.Since(delivery.started))
 	}
-
+	insertErr := <-insertResult
+	if errors.Is(sendErr, errInviteExpired) && insertErr == nil && ctx.Err() == nil {
+		delivery.prior = delivered
+		return true
+	}
 	if sendErr != nil {
 		log.Printf("Link-post delivery failed for chat %d: %v", chatDoc.ChatID, sendErr)
 		for _, deliveredMessage := range delivered {
 			_ = a.Bot.DeleteMessage(ctx, msg.Chat.ID, deliveredMessage.MessageID)
 		}
 
-		// Keep every created invite under expiry management even when delivery
-		// fails. Never discard its checkpoint merely because an immediate
-		// revoke request failed or the initial MongoDB write had an ambiguous
-		// outcome.
-		insertErr := <-insertResult
 		if insertErr != nil {
-			log.Printf("Initial invite checkpoint failed for chat %d: %v; retrying idempotently", chatDoc.ChatID, insertErr)
-			persistCtx, persistCancel := context.WithTimeout(a.RootCtx, 10*time.Second)
-			_, persistErr := a.Store.Issued.ReplaceOne(
-				persistCtx,
-				bson.M{"_id": record.ID},
-				record,
-				options.Replace().SetUpsert(true),
-			)
-			persistCancel()
-			if persistErr != nil {
-				log.Printf("Could not persist failed-delivery invite checkpoint for chat %d: %v", chatDoc.ChatID, persistErr)
-				revokeErr := a.Bot.RevokeChatInviteLink(ctx, chatDoc.ChatID, invite.InviteLink)
-				if revokeErr != nil && !inviteAlreadyInactive(revokeErr) {
-					log.Printf("CRITICAL: could not persist or revoke undelivered invite for chat %d (invite %s): %v", chatDoc.ChatID, invite.InviteLink, revokeErr)
-					details := fmt.Sprintf(
-						"<i>⚠️ An undelivered invite could not be safely tracked or revoked.\n\nChat: %s\nInvite: <code>%s</code>\nError: <code>%s</code></i>",
-						html.EscapeString(chatTitle),
-						html.EscapeString(invite.InviteLink),
-						html.EscapeString(revokeErr.Error()),
-					)
-					notifyCtx, notifyCancel := context.WithCancel(a.RootCtx)
-					for ownerID := range a.OwnerIDs {
-						if _, notifyErr := a.Bot.SendMessage(notifyCtx, SendMessageParams{
-							ChatID: ownerID,
-							Text:   details,
-						}); notifyErr != nil {
-							log.Printf("Could not notify owner %d about untracked invite %s: %v", ownerID, invite.InviteLink, notifyErr)
-						}
-					}
-					notifyCancel()
-				}
-			} else {
-				a.scheduleExpiry(record)
-			}
-		} else {
-			a.scheduleExpiry(record)
+			a.revokeUntracked(ctx, record)
 		}
-
 		errText := "<i>Something went wrong while creating your link. Please try again later.</i>"
 		if isBadRequest(sendErr) || isForbidden(sendErr) {
 			errText = "<i>I couldn't create or send the invite. Please check that I'm an administrator with permission to invite users in that chat.</i>"
@@ -639,33 +601,32 @@ func (a *App) sendFreshLink(ctx context.Context, msg *Message, chatDoc ChatDoc) 
 		if promptErr == nil {
 			a.finishCommandMessages(ctx, msg, response)
 		}
-		return
+		return false
 	}
 
-	if insertErr := <-insertResult; insertErr != nil {
+	if insertErr != nil {
 		log.Printf("Failed to persist issued invite record for chat %d: %v", chatDoc.ChatID, insertErr)
-		_ = a.Bot.RevokeChatInviteLink(ctx, chatDoc.ChatID, invite.InviteLink)
+		a.revokeUntracked(ctx, record)
 		for _, deliveredMessage := range delivered {
 			_ = a.Bot.DeleteMessage(ctx, msg.Chat.ID, deliveredMessage.MessageID)
 		}
 		response, promptErr := a.Bot.SendMessage(ctx, SendMessageParams{
 			ChatID:         msg.Chat.ID,
-			Text:           "<i>Something went wrong while saving your invite. The link has been revoked. Please try again.</i>",
+			Text:           "<i>Something went wrong while saving your invite. Please try again.</i>",
 			ProtectContent: protectContent,
 		})
 		if promptErr == nil {
 			a.finishCommandMessages(ctx, msg, response)
 		}
-		return
+		return false
 	}
-	a.scheduleExpiry(record)
-
-	a.finishCommandMessages(ctx, msg, delivered...)
 
 	// Refresh chat privacy only after a user requests a link, never on an idle timer.
 	if a.Store.ShouldRefreshChatMeta(chatDoc.ChatID, 30*time.Second) {
 		go a.syncSingleChatMeta(chatDoc)
 	}
+	a.finishCommandMessages(ctx, msg, delivered...)
+	return false
 }
 
 // Owner state is read only after confirmed delivery, before replacing any
@@ -717,11 +678,13 @@ func (a *App) syncChatFromUpdate(chat *Chat) {
 		oldUname = *doc.Username
 	}
 	if livePrivate != doc.IsPrivate || chat.Username != oldUname || title != doc.Title {
-		a.Store.UpdateCachedChatMeta(doc.Code, title, unamePtr, livePrivate)
+		if !a.Store.updateDestinationMeta(doc.Code, doc.ChatID, title, unamePtr, livePrivate) {
+			return
+		}
 		go func(id primitive.ObjectID, t string, u *string, priv bool) {
 			ctx, cancel := context.WithTimeout(a.RootCtx, 10*time.Second)
 			defer cancel()
-			result, err := a.Store.Chats.UpdateOne(ctx, bson.M{"_id": id}, bson.M{
+			result, err := a.Store.Chats.UpdateOne(ctx, bson.M{"_id": id, "chat_id": doc.ChatID}, bson.M{
 				"$set": bson.M{
 					"title":      t,
 					"username":   u,
@@ -761,8 +724,10 @@ func (a *App) syncSingleChatMeta(doc ChatDoc) {
 		oldUname = *doc.Username
 	}
 	if livePrivate != doc.IsPrivate || liveChat.Username != oldUname || title != doc.Title {
-		a.Store.UpdateCachedChatMeta(doc.Code, title, unamePtr, livePrivate)
-		_, _ = a.Store.Chats.UpdateOne(ctx, bson.M{"_id": doc.ID}, bson.M{
+		if !a.Store.updateDestinationMeta(doc.Code, doc.ChatID, title, unamePtr, livePrivate) {
+			return
+		}
+		_, _ = a.Store.Chats.UpdateOne(ctx, bson.M{"_id": doc.ID, "chat_id": doc.ChatID}, bson.M{
 			"$set": bson.M{
 				"title":      title,
 				"username":   unamePtr,

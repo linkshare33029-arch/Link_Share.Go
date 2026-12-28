@@ -518,8 +518,14 @@ func (s *Store) GetActiveChatsCached() []ChatDoc {
 }
 
 func (s *Store) UpdateCachedChatMeta(code string, title string, username *string, isPrivate bool) {
+	s.updateDestinationMeta(code, 0, title, username, isPrivate)
+}
+
+// Ignore a stale getChat response if the owner replaced this destination.
+func (s *Store) updateDestinationMeta(code string, chatID int64, title string, username *string, isPrivate bool) bool {
 	s.cacheMu.Lock()
-	if doc, ok := s.chatsByCode[code]; ok {
+	defer s.cacheMu.Unlock()
+	if doc, ok := s.chatsByCode[code]; ok && (chatID == 0 || doc.ChatID == chatID) {
 		doc.Title = title
 		doc.Username = username
 		doc.IsPrivate = isPrivate
@@ -531,8 +537,9 @@ func (s *Store) UpdateCachedChatMeta(code string, title string, username *string
 				break
 			}
 		}
+		return true
 	}
-	s.cacheMu.Unlock()
+	return false
 }
 
 func (s *Store) GetPostConfig(ctx context.Context) (PostConfig, error) {
@@ -701,11 +708,12 @@ func (s *Store) DeleteUIState(ctx context.Context, id string) {
 // ShouldRefreshChatMeta returns true at most once per minInterval per chatID.
 func (s *Store) ShouldRefreshChatMeta(chatID int64, minInterval time.Duration) bool {
 	now := time.Now().Unix()
-	if prev, ok := s.chatSyncTimes.Load(chatID); ok {
-		if now-prev.(int64) < int64(minInterval.Seconds()) {
-			return false
-		}
+	prev, loaded := s.chatSyncTimes.LoadOrStore(chatID, now)
+	if !loaded {
+		return true
 	}
-	s.chatSyncTimes.Store(chatID, now)
-	return true
+	if now-prev.(int64) < int64(minInterval.Seconds()) {
+		return false
+	}
+	return s.chatSyncTimes.CompareAndSwap(chatID, prev, now)
 }

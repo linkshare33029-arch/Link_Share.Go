@@ -396,6 +396,7 @@ func main() {
 	}
 	stopDrain := context.AfterFunc(shCtx, cancelRoot)
 	workersDone.Wait()
+	app.cleanupDone.Wait()
 	stopDrain()
 	cancelRoot()
 }
