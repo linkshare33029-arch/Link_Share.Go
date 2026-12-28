@@ -131,9 +131,9 @@ func (d *linkDelivery) readyPost() *linkPost {
 			d.post = prepareLinkPost(defaultPostConfig())
 		}
 	}
-	if len(d.prior) > 0 && d.post.fileID != "" {
+	if len(d.prior) > 0 && d.post.media != nil {
 		text := *d.post
-		text.fileID = ""
+		text.media = nil
 		d.post = &text
 	}
 	return d.post

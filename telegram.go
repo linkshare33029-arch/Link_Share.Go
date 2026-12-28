@@ -134,7 +134,9 @@ func telegramTransportError(method string, err error) error {
 func (b *Bot) callWithClient(ctx context.Context, client *http.Client, method string, payload any, out any) error {
 	var raw []byte
 	var err error
-	if payload != nil {
+	if encoded, ok := payload.(encodedLinkPost); ok {
+		raw = encoded
+	} else if payload != nil {
 		raw, err = json.Marshal(payload)
 		if err != nil {
 			return err
