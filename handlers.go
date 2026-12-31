@@ -2180,7 +2180,9 @@ func (a *App) restorePickerPanel(ctx context.Context, ownerID int64, state *UISt
 			ids = append(ids, prompt.MessageID)
 		}
 		if state.Action != "replace" {
-			if linkMessage, err := a.Bot.SendMessage(ctx, SendMessageParams{
+			// The copy-only keyboard must not replace the active navigation panel.
+			linkCtx := context.WithValue(ctx, panelTrackerKey{}, &panelTracker{})
+			if linkMessage, err := a.Bot.SendMessage(linkCtx, SendMessageParams{
 				ChatID: state.PanelChatID,
 				Text: fmt.Sprintf(
 					"<b><u>YOUR DEEPLINK</u></b>\n\n<i>%s</i>",
