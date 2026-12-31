@@ -2146,7 +2146,7 @@ func (a *App) restorePickerPanel(ctx context.Context, ownerID int64, state *UISt
 			shouldShowAddChatButton(state.BackCallback),
 		)
 	}
-	if copyLink != "" && restoreMarkup != nil {
+	if copyLink != "" && state.Action == "replace" && restoreMarkup != nil {
 		restoreBody += "\n\n<i>Share this link with visitors:</i>\n<i>" + html.EscapeString(copyLink) + "</i>"
 		copyRow := []InlineKeyboardButton{{Text: smallCapsLabel("Copy"), CopyText: &CopyTextButton{Text: copyLink}}}
 		restoreMarkup.InlineKeyboard = append([][]InlineKeyboardButton{copyRow}, restoreMarkup.InlineKeyboard...)
@@ -2168,19 +2168,41 @@ func (a *App) restorePickerPanel(ctx context.Context, ownerID int64, state *UISt
 	}
 
 	if copyLink != "" {
-		successText := "<i>✨ Chat added. Use Copy to share the link.</i>"
+		successText := "<i>✨ Chat added successfully. Your unique deeplink is below.</i>"
 		if state.Action == "replace" {
 			successText = "<i>✨ Destination updated successfully. The existing deeplink remains unchanged.</i>"
 		}
+		var ids []int64
 		if prompt, err := a.Bot.SendMessage(ctx, SendMessageParams{
 			ChatID: state.PanelChatID,
 			Text:   successText,
 		}); err == nil && prompt != nil {
+			ids = append(ids, prompt.MessageID)
+		}
+		if state.Action != "replace" {
+			if linkMessage, err := a.Bot.SendMessage(ctx, SendMessageParams{
+				ChatID: state.PanelChatID,
+				Text: fmt.Sprintf(
+					"<b><u>YOUR DEEPLINK</u></b>\n\n<i>%s</i>",
+					html.EscapeString(copyLink),
+				),
+				LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
+				ReplyMarkup: &InlineKeyboardMarkup{
+					InlineKeyboard: [][]InlineKeyboardButton{{
+						{Text: smallCapsLabel("Copy"), CopyText: &CopyTextButton{Text: copyLink}},
+					}},
+				},
+			}); err == nil && linkMessage != nil {
+				ids = append(ids, linkMessage.MessageID)
+			}
+		}
+		if len(ids) > 0 {
 			a.Store.UpsertUIState(ctx, fmt.Sprintf("prompt:%d", ownerID), bson.M{
-				"action":            "picker_result",
-				"panel_chat_id":     state.PanelChatID,
-				"panel_message_id":  state.PanelMessageID,
-				"prompt_message_id": prompt.MessageID,
+				"action":                   "picker_result",
+				"panel_chat_id":            state.PanelChatID,
+				"panel_message_id":         state.PanelMessageID,
+				"prompt_message_id":        ids[0],
+				"extra_prompt_message_ids": ids[1:],
 			})
 		}
 	} else if notice != "" {
