@@ -1926,14 +1926,8 @@ func pickerReplyKeyboard() (*ReplyKeyboardMarkup, int64, int64) {
 	for groupRequestID == channelRequestID {
 		groupRequestID = randomRequestID()
 	}
-	userRights := &ChatAdministratorRights{
-		CanManageChat:  true,
-		CanInviteUsers: true,
-	}
-	botRights := &ChatAdministratorRights{
-		CanManageChat:  true,
-		CanInviteUsers: true,
-	}
+	userRights := &ChatAdministratorRights{CanManageChat: true}
+	botRights := &ChatAdministratorRights{CanManageChat: true}
 	botMustBeMember := true
 	markup := &ReplyKeyboardMarkup{
 		Keyboard: [][]KeyboardButton{

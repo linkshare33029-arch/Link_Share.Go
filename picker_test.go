@@ -128,11 +128,11 @@ func TestPickerReplyKeyboardFilters(t *testing.T) {
 		if req.ChatIsChannel != wantChannels[i] {
 			t.Errorf("button %d chat_is_channel = %v, want %v", i, req.ChatIsChannel, wantChannels[i])
 		}
-		if req.UserAdministratorRights == nil || !req.UserAdministratorRights.CanManageChat {
+		if req.UserAdministratorRights == nil || !req.UserAdministratorRights.CanManageChat || req.UserAdministratorRights.CanInviteUsers {
 			t.Errorf("button %d must require user can_manage_chat", i)
 		}
-		if req.BotAdministratorRights == nil || !req.BotAdministratorRights.CanInviteUsers {
-			t.Errorf("button %d must require bot can_invite_users", i)
+		if req.BotAdministratorRights == nil || !req.BotAdministratorRights.CanManageChat || req.BotAdministratorRights.CanInviteUsers {
+			t.Errorf("button %d must require bot manage rights without invite rights", i)
 		}
 	}
 }

@@ -402,11 +402,11 @@ func TestPickerReplyKeyboardUsesRequiredChatRightsAndRequestIDs(t *testing.T) {
 	}
 	for _, button := range []KeyboardButton{channel, group} {
 		request := button.RequestChat
-		if request.UserAdministratorRights == nil || !request.UserAdministratorRights.CanManageChat {
+		if request.UserAdministratorRights == nil || !request.UserAdministratorRights.CanManageChat || request.UserAdministratorRights.CanInviteUsers {
 			t.Errorf("%s must require the owner to have Manage Chat", button.Text)
 		}
-		if request.BotAdministratorRights == nil || !request.BotAdministratorRights.CanInviteUsers {
-			t.Errorf("%s must require the bot to have Invite Users", button.Text)
+		if request.BotAdministratorRights == nil || !request.BotAdministratorRights.CanManageChat || request.BotAdministratorRights.CanInviteUsers {
+			t.Errorf("%s must require Manage Chat without Invite Users for the bot", button.Text)
 		}
 		if !request.RequestTitle || !request.RequestUsername {
 			t.Errorf("%s must request the chat title and username", button.Text)
