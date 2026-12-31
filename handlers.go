@@ -1963,6 +1963,20 @@ func pickerReplyKeyboard() (*ReplyKeyboardMarkup, int64, int64) {
 	return markup, channelRequestID, groupRequestID
 }
 
+// Add shares the destination only. Check permissions after selection.
+func addPickerKeyboard() (*ReplyKeyboardMarkup, int64, int64) {
+	keyboard, channelID, groupID := pickerReplyKeyboard()
+	for _, button := range keyboard.Keyboard[0] {
+		req := button.RequestChat
+		req.UserAdministratorRights = nil
+		req.BotAdministratorRights = nil
+		req.BotIsMember = nil
+	}
+	keyboard.Keyboard = append(keyboard.Keyboard, []KeyboardButton{{Text: pickerBackText}})
+	keyboard.OneTimeKeyboard = true
+	return keyboard, channelID, groupID
+}
+
 func isCurrentPickerRequest(state *UIStateDoc, requestID int64) bool {
 	return state != nil && requestID > 0 &&
 		(requestID == state.ChannelRequestID || requestID == state.GroupRequestID)
@@ -2039,11 +2053,17 @@ func (a *App) handleReplaceMenu(ctx context.Context, call *CallbackQuery, code s
 }
 
 func (a *App) openPicker(ctx context.Context, call *CallbackQuery, action string, state bson.M) {
-	keyboard, channelID, groupID := pickerReplyKeyboard()
+	buildKeyboard := pickerReplyKeyboard
+	opening := "<i>Select a option below.👇</i>"
+	if action == "add_picker" {
+		buildKeyboard = addPickerKeyboard
+		opening = "<i>Select a chat:</i>"
+	}
+	keyboard, channelID, groupID := buildKeyboard()
 	chatID := call.Message.Chat.ID
 	prompt, err := a.Bot.SendMessage(ctx, SendMessageParams{
 		ChatID:      chatID,
-		Text:        "<i>Select a option below.👇</i>",
+		Text:        opening,
 		ReplyMarkup: keyboard,
 	})
 	a.clearOwnerPrompt(ctx, call.From.ID)
@@ -2168,43 +2188,27 @@ func (a *App) restorePickerPanel(ctx context.Context, ownerID int64, state *UISt
 	}
 
 	if copyLink != "" {
-		successText := "<i>✨ Chat added successfully. Your unique deeplink is below.</i>"
+		result := SendMessageParams{ChatID: state.PanelChatID}
 		if state.Action == "replace" {
-			successText = "<i>✨ Destination updated successfully. The existing deeplink remains unchanged.</i>"
-		}
-		var ids []int64
-		if prompt, err := a.Bot.SendMessage(ctx, SendMessageParams{
-			ChatID: state.PanelChatID,
-			Text:   successText,
-		}); err == nil && prompt != nil {
-			ids = append(ids, prompt.MessageID)
-		}
-		if state.Action != "replace" {
-			// The copy-only keyboard must not replace the active navigation panel.
-			linkCtx := context.WithValue(ctx, panelTrackerKey{}, &panelTracker{})
-			if linkMessage, err := a.Bot.SendMessage(linkCtx, SendMessageParams{
-				ChatID: state.PanelChatID,
-				Text: fmt.Sprintf(
-					"<b><u>YOUR DEEPLINK</u></b>\n\n<i>%s</i>",
-					html.EscapeString(copyLink),
-				),
-				LinkPreviewOptions: &LinkPreviewOptions{IsDisabled: true},
-				ReplyMarkup: &InlineKeyboardMarkup{
-					InlineKeyboard: [][]InlineKeyboardButton{{
-						{Text: smallCapsLabel("Copy"), CopyText: &CopyTextButton{Text: copyLink}},
-					}},
-				},
-			}); err == nil && linkMessage != nil {
-				ids = append(ids, linkMessage.MessageID)
+			result.Text = "<i>✨ Destination updated successfully. The existing deeplink remains unchanged.</i>"
+		} else {
+			// Keep the restored parent active while displaying the copy-only link.
+			ctx = context.WithValue(ctx, panelTrackerKey{}, &panelTracker{})
+			result.Text = copyLink
+			result.LinkPreviewOptions = &LinkPreviewOptions{IsDisabled: true}
+			result.ReplyMarkup = &InlineKeyboardMarkup{
+				InlineKeyboard: [][]InlineKeyboardButton{{
+					{Text: smallCapsLabel("Copy"), CopyText: &CopyTextButton{Text: copyLink}},
+				}},
 			}
 		}
-		if len(ids) > 0 {
+		if prompt, err := a.Bot.SendMessage(ctx, result); err == nil && prompt != nil {
 			a.Store.UpsertUIState(ctx, fmt.Sprintf("prompt:%d", ownerID), bson.M{
 				"action":                   "picker_result",
 				"panel_chat_id":            state.PanelChatID,
 				"panel_message_id":         state.PanelMessageID,
-				"prompt_message_id":        ids[0],
-				"extra_prompt_message_ids": ids[1:],
+				"prompt_message_id":        prompt.MessageID,
+				"extra_prompt_message_ids": []int64{},
 			})
 		}
 	} else if notice != "" {

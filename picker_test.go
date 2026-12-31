@@ -197,3 +197,19 @@ func TestNormalizeForwardedChatID(t *testing.T) {
 		t.Fatal("normalizeForwardedChatID(0) unexpectedly succeeded")
 	}
 }
+
+func TestAddPickerSharesChatWithoutRequestingAdminRights(t *testing.T) {
+	k, channel, group := addPickerKeyboard()
+	if !k.OneTimeKeyboard || len(k.Keyboard) != 2 || len(k.Keyboard[0]) != 2 ||
+		len(k.Keyboard[1]) != 1 || k.Keyboard[1][0].Text != pickerBackText || channel == group {
+		t.Fatal("invalid Add keyboard or request IDs")
+	}
+	for i, id := range []int64{channel, group} {
+		r := k.Keyboard[0][i].RequestChat
+		if r == nil || r.RequestID != id || r.ChatIsChannel != (i == 0) ||
+			!r.RequestTitle || !r.RequestUsername || r.BotIsMember != nil ||
+			r.UserAdministratorRights != nil || r.BotAdministratorRights != nil {
+			t.Fatalf("unexpected Add request for button %d", i)
+		}
+	}
+}
