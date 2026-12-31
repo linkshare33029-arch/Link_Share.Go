@@ -452,8 +452,8 @@ func chatsRootKeyboard() *InlineKeyboardMarkup {
 	return &InlineKeyboardMarkup{
 		InlineKeyboard: [][]InlineKeyboardButton{
 			{
-				{Text: smallCapsLabel("Added Chats"), CallbackData: "allsettings:addedchats"},
 				{Text: "✚ " + smallCapsLabel("Add"), CallbackData: "add"},
+				{Text: smallCapsLabel("Added Chats"), CallbackData: "allsettings:addedchats"},
 			},
 			{{Text: "❮❮ " + smallCapsLabel("Back"), CallbackData: "allsettings:home"}},
 		},

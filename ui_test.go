@@ -274,9 +274,12 @@ func TestSettingsAndChatsRootKeyboardsHaveExpectedNavigation(t *testing.T) {
 
 	chats := chatsRootKeyboard()
 	if len(chats.InlineKeyboard) != 2 || len(chats.InlineKeyboard[0]) != 2 {
-		t.Fatalf("Chats root should contain Added Chats/Add and Back: %#v", chats)
+		t.Fatalf("Chats root should contain Add/Added Chats and Back: %#v", chats)
 	}
-	if chats.InlineKeyboard[0][1].Text != "✚ "+smallCapsLabel("Add") ||
+	if chats.InlineKeyboard[0][0].Text != "✚ "+smallCapsLabel("Add") ||
+		chats.InlineKeyboard[0][0].CallbackData != "add" ||
+		chats.InlineKeyboard[0][1].Text != smallCapsLabel("Added Chats") ||
+		chats.InlineKeyboard[0][1].CallbackData != "allsettings:addedchats" ||
 		chats.InlineKeyboard[1][0].CallbackData != "allsettings:home" {
 		t.Fatalf("Chats root buttons are incorrect: %#v", chats.InlineKeyboard)
 	}
